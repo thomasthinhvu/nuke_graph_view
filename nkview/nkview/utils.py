@@ -1,13 +1,14 @@
 # Copyright (C) 2024  Max Wiklund
+# Modified (C) 2026  thomasthinhvu
 #
-# Licensed under the Apache License, Version 2.0 (the “License”);
+# Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #   http://www.apache.org/licenses/LICENSE-2.0
 #
 # Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an “AS IS” BASIS,
+# distributed under the License is distributed on an "AS IS" BASIS,
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
@@ -17,7 +18,8 @@ import copy
 import json
 import logging
 import os
-from typing import Any, Callable, List
+import platform
+from typing import Any, Callable, Dict, List
 
 from nkview.qt import QtCore, QtWidgets
 
@@ -26,71 +28,84 @@ LOG = logging.getLogger(__name__)
 _MAX_COUNT = 20
 
 
-_CONFIG_ROOT = os.path.join(os.path.expanduser("~"), ".config")
+def getConfigDir() -> str:
+    """Return cross-platform per-user configuration directory for nkview."""
+    system = platform.system()
+    if system == "Windows":
+        base = os.getenv("APPDATA") or os.path.join(
+            os.path.expanduser("~"), "AppData", "Roaming"
+        )
+        return os.path.join(base, "nkview")
+    if system == "Darwin":
+        return os.path.join(
+            os.path.expanduser("~"), "Library", "Application Support", "nkview"
+        )
+    xdg = os.getenv("XDG_CONFIG_HOME") or os.path.join(
+        os.path.expanduser("~"), ".config"
+    )
+    return os.path.join(xdg, "nkview")
 
-_NKVIEW_SETTINGS = os.path.join(_CONFIG_ROOT, "nkview.json")
+
+def getSettingsPath() -> str:
+    return os.path.join(getConfigDir(), "settings.json")
+
+
+def _loadSettings() -> Dict[str, Any]:
+    path = getSettingsPath()
+    if not os.path.exists(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _saveSettings(data: Dict[str, Any]) -> None:
+    config_dir = getConfigDir()
+    try:
+        os.makedirs(config_dir, exist_ok=True)
+        with open(getSettingsPath(), "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=4)
+    except OSError as exc:
+        LOG.error("Failed to save settings: %s", exc)
 
 
 def addRecentlyOpened(file_path: str) -> None:
-    """Add file to recently opened files.
-
-    Args:
-        file_path: File path to add.
-
-    """
-    file_paths = []
-    config_data = {}
-    if os.path.exists(_NKVIEW_SETTINGS):
-        with open(_NKVIEW_SETTINGS) as f:
-            config_data = json.load(f)
-        file_paths = config_data.get("recently_opened", [])
+    """Add file to recently opened files."""
+    config_data = _loadSettings()
+    file_paths = config_data.get("recently_opened", [])
+    if not isinstance(file_paths, list):
+        file_paths = []
 
     if file_path in file_paths:
         file_paths.remove(file_path)
 
     file_paths.insert(0, file_path)
-
     config_data["recently_opened"] = file_paths[:_MAX_COUNT]
-    try:
-        os.makedirs(_CONFIG_ROOT, exist_ok=True)
-        with open(_NKVIEW_SETTINGS, "w") as f:
-            json.dump(config_data, f, indent=4)
-    except PermissionError:
-        LOG.error("No Permission to save file")
+    _saveSettings(config_data)
 
 
 def recentlyOpened() -> List[str]:
-    """Get list of recently opened file."""
-    if not os.path.exists(_NKVIEW_SETTINGS):
-        return []
-    with open(_NKVIEW_SETTINGS, "r") as f:
-        return copy.deepcopy(json.load(f).get("recently_opened", []))
+    """Get list of recently opened files."""
+    return copy.deepcopy(_loadSettings().get("recently_opened", []))
 
 
 class WaitCursorContext(object):
     """Qt working cursor context."""
 
     def __enter__(self) -> WaitCursorContext:
-        """Start Working cursor."""
         QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
-        """Restore cursor."""
         QtWidgets.QApplication.restoreOverrideCursor()
 
 
-def qt_cursor(func: Callable[[Any], Any]) -> Callable[[Any], Any]:
-    """Decorator to add Qt cursor wheel on function call.
+def qt_cursor(func: Callable[..., Any]) -> Callable[..., Any]:
+    """Decorator to show wait cursor during function execution."""
 
-    Args:
-        func: Function to decorate.
-
-    Returns:
-        Wrapper function.
-
-    """
-    # pylint: disable=missing-return-doc
     def wrapper(*args, **kwargs) -> Any:
         with WaitCursorContext():
             return func(*args, **kwargs)

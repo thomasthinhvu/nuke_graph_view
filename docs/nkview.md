@@ -1,68 +1,34 @@
-NkView
-=======
+# NkView
 
-NkView is an open source, python Qt tool for viewing .nk files.
-At the moment the tool supports `PySide2` and `PySide6`.
+NkView is a cross-platform (Windows, macOS, Linux) standalone Python Qt application for viewing and editing Nuke (`.nk` / `.gizmo`) scripts.
 
-## Using NkView
+## Launching NkView
 
-Once you have installed nkview, you can launch from the command line:
-
-```
-nkview
-
+```shell
+python run.py
+# or with a file:
+python run.py test_scenes/nested_group.nk
 ```
 
-You can also specify a file to open.
+If installed via `pip install .`:
 
-```
+```shell
 nkview -o test_scenes/nested_group.nk
 ```
 
-## Contents
-- [Overview](#overview)
-  * [Outliner](#outliner)
-    * [Zoom in / out](#zoom-in--out)
-  * [Node Graph](#node-graph)
-    * [Pan And Zoom](#pan-and-zoom)
-    * [Frame Selected](#frame-selected)
-- [Open Nk File](#open-nk-file)
-  * [Open File](#open-from-the-shell)
-  * [Open Recent](#open-recent)
+## Editing Nodes & Wires
 
-## Overview
-![](resources/overview.png)
-### Outliner
-
-The Outliner shows a hierarchical list of all objects in the scene in outline form. 
-#### Zoom in / out
-Press the `Ctrl` key while scrolling to zoom in / out in the outliner.
-![](resources/outliner_zoom.gif)
-
-### Node Graph
-The Node Graph presents a schematic of the nk dependency graph, displaying nodes and their connections
-
-#### Pan And Zoom
-* To pan with the mouse, press the middle mouse button and drag the mouse pointer over the graph.
-* To zoom use the scroll wheel to zoom in / out.
-* ![](resources/pan_and_zoom.gif)
-
-#### Frame Selected
-| Action                                                  | How to perform it                                                                                 |
-|---------------------------------------------------------|---------------------------------------------------------------------------------------------------|
-| Fitting the selected nodes within the visible viewport. | To fit selected nodes in the Node Graph, press F Key.                                             |
-| Fitting the node tree within the visible viewport       | To fit the entire node tree in the Node Graph, make sure no nodes are selected and c press F Key. |
-![](resources/frame_selected.gif)
-
-#### Groups
-The Node Graph allows you to explore nodes inside gizmos and groups. To enter a group or gizmo doubleclick on the node you want to expand in the Node Graph or [Outliner](#outliner).
-![](resources/enter_groups.gif)
-
-## Open Nk File
-### Open from the shell
-```shell
-nkview -o path/to/file.nk
-```
-![](resources/open_from_shell.gif)
-### Open Recent
-![](resources/open_recent.gif)
+- **Move Nodes**: Drag any node (`DagNode`, `GroupNode`, `BackdropNode`, `StickyNote`). Drag the bottom-right corner of a `BackdropNode` to resize it.
+- **Add Nodes**: Press `Tab` to open the searchable Node Creator popup, press `.` to insert a `Dot`, or right-click the canvas.
+- **Wire Nodes**:
+  - Drag from an Output port (bottom) to an Input port (top) or node body.
+  - Drag from an Input port to an Output port.
+  - Drag the arrow end of an existing wire to rewire it, or drop onto empty canvas to disconnect.
+  - Select two or more nodes and press `Y` to connect them sequentially, or `Shift+Y` to disconnect inputs.
+  - Right-click a wire and choose **Insert Dot on Wire** or **Disconnect Wire**.
+- **Delete & Bypass**:
+  - `Delete` / `Backspace`: Deletes selected nodes with Nuke-style pipe bridging (or disconnects selected wires).
+  - `Shift+Delete`: Deletes selected nodes without bridging.
+  - `D`: Toggles `disable` on selected nodes.
+- **Properties & Raw NK**: Use the right-hand Properties panel to rename nodes, pick `tile_color`, edit positions/knobs/inputs, or edit raw `.nk` text directly.
+- **Save**: `Ctrl+S` / `Cmd+S` writes atomically and creates a `.bak` backup on first overwrite (toggleable under **File -> Auto-backup (.bak) on Save**).

@@ -1,39 +1,122 @@
 # Copyright (C) 2024  Max Wiklund
+# Modified (C) 2026  thomasthinhvu
 #
-# Licensed under the Apache License, Version 2.0 (the “License”);
+# Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #   http://www.apache.org/licenses/LICENSE-2.0
 #
 # Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an “AS IS” BASIS,
+# distributed under the License is distributed on an "AS IS" BASIS,
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from __future__ import annotations
 
-import platform
-import sys
-from typing import List, Optional, Union, Tuple
+from typing import Dict, List, Optional, Tuple
 
-from nkview.gui_nodes import GroupNode, GuiNode
+from nkview import constants
+from nkview.commands import (
+    AddNodeCommand,
+    ConnectCommand,
+    DeleteNodesCommand,
+    DisconnectCommand,
+    InsertDotOnWireCommand,
+    MoveNodesCommand,
+    PasteNodesCommand,
+    ResizeBackdropCommand,
+    ToggleDisableCommand,
+)
+from nkview.gui_nodes import (
+    ConnectionLine,
+    DagNode,
+    GroupNode,
+    GuiNode,
+    NkScene,
+    PortItem,
+    TempConnectionLine,
+)
 from nkview.navbar import NavigationBar
-from nkview.qt import QtCore, QtGui, QtWidgets
+from nkview.qt import QtCore, QtGui, QtWidgets, event_pos
 from nkview.utils import qt_cursor
-from nuke_parser.parser import parseNk, Node
+from nuke_parser.parser import Node, createNode, parseNk, wouldCreateCycle
 
-INT_MAX = sys.maxsize // 2
-INT_MIN = ~sys.maxsize // 2
-if platform.system() == "Windows":
-    # https://github.com/maxWiklund/nuke_parser/issues/1
-    INT_MAX = (2**31) - 1  # Maximum value for a signed 32-bit integer
-    INT_MIN = -(2**31)  # Minimum value for a signed 32-bit integer
+SCENE_BOUNDS = 1_000_000
+
+
+class NodeCreatorPopup(QtWidgets.QDialog):
+    """Nuke-style Tab searchable node creator popup."""
+
+    def __init__(self, parent: Optional[QtWidgets.QWidget] = None):
+        super().__init__(parent, QtCore.Qt.Popup)
+        self.selected_class: Optional[str] = None
+        self.setMinimumWidth(240)
+        self.setMaximumHeight(320)
+
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(4, 4, 4, 4)
+        layout.setSpacing(4)
+
+        self._search = QtWidgets.QLineEdit(self)
+        self._search.setPlaceholderText("Type node class (e.g. Grade, Blur, Dot)...")
+        self._search.textChanged.connect(self._filterList)
+        self._search.returnPressed.connect(self._acceptCurrent)
+        layout.addWidget(self._search)
+
+        self._list = QtWidgets.QListWidget(self)
+        self._list.itemActivated.connect(self._onItemActivated)
+        layout.addWidget(self._list)
+
+        self._filterList("")
+        self._search.setFocus()
+
+    def keyPressEvent(self, event: QtGui.QKeyEvent) -> None:
+        if event.key() in (QtCore.Qt.Key_Down, QtCore.Qt.Key_Up):
+            cur = self._list.currentRow()
+            nxt = cur + (1 if event.key() == QtCore.Qt.Key_Down else -1)
+            if 0 <= nxt < self._list.count():
+                self._list.setCurrentRow(nxt)
+            event.accept()
+            return
+        if event.key() == QtCore.Qt.Key_Escape:
+            self.reject()
+            return
+        super().keyPressEvent(event)
+
+    def _filterList(self, text: str) -> None:
+        self._list.clear()
+        query = text.strip()
+        matches = [
+            cls
+            for cls in constants.COMMON_NODE_CLASSES
+            if not query or query.lower() in cls.lower()
+        ]
+        for cls in matches:
+            self._list.addItem(cls)
+        if query and query not in matches:
+            item = QtWidgets.QListWidgetItem(f"Create custom: {query}")
+            item.setData(QtCore.Qt.UserRole, query)
+            self._list.addItem(item)
+        if self._list.count() > 0:
+            self._list.setCurrentRow(0)
+
+    def _onItemActivated(self, item: QtWidgets.QListWidgetItem) -> None:
+        custom = item.data(QtCore.Qt.UserRole)
+        self.selected_class = custom if custom else item.text()
+        self.accept()
+
+    def _acceptCurrent(self) -> None:
+        item = self._list.currentItem()
+        if item is not None:
+            self._onItemActivated(item)
+        elif self._search.text().strip():
+            self.selected_class = self._search.text().strip()
+            self.accept()
 
 
 class _PrivateApi:
-    """Class to expose private methods of the node graph.
-    Use it on your own risk."""
+    """Private API to interact with QGraphicsScene and QGraphicsView."""
 
     def __init__(self, node_view: _NkGraphView):
         self._node_view = node_view
@@ -41,7 +124,7 @@ class _PrivateApi:
     def addGraphicsItemToScene(self, item: QtWidgets.QGraphicsItem) -> None:
         self._node_view.scene().addItem(item)
 
-    def removeGraphicsItemFromScene(self, item):
+    def removeGraphicsItemFromScene(self, item: QtWidgets.QGraphicsItem) -> None:
         self._node_view.scene().removeItem(item)
 
     def selectedItems(self) -> List[QtWidgets.QGraphicsItem]:
@@ -55,23 +138,37 @@ class _PrivateApi:
 
 
 class _NkGraphView(QtWidgets.QGraphicsView):
-    """Private node graph view to to visualize nuke script."""
+    """Interactive node graph view supporting node editing, wiring, pan/zoom, and groups."""
 
     sceneChanged = QtCore.Signal(object)
     sceneLoaded = QtCore.Signal(object)
     scenePath = QtCore.Signal(str)
-
     selectionChanged = QtCore.Signal()
+    statusMessage = QtCore.Signal(str)
 
-    def __init__(self, parent: Optional[QtWidgets.QWidget] = None):
-        super().__init__(parent)
-        self._scene_map = {}
-        self._last_mouse_pos = QtGui.QCursor.pos()
+    def __init__(self, graph_widget: NukeNodeGraphWidget):
+        super().__init__(graph_widget)
+        self._graph_widget = graph_widget
+        self._scene_map: Dict[str, GuiNode] = {}
+        self._last_mouse_pos = QtCore.QPoint()
+        self._panning = False
+        self._space_held = False
+
+        # Wire drag state.
+        self._wire_drag_line: Optional[TempConnectionLine] = None
+        self._wire_mode: Optional[str] = None  # "from_out", "from_in", "rewire"
+        self._wire_source_node: Optional[Node] = None
+        self._wire_target_node: Optional[Node] = None
+        self._wire_target_slot: int = 0
+        self._rewire_old_target: Optional[Node] = None
+        self._rewire_old_slot: int = 0
+
+        self.root: Optional[Node] = None
+        self.gui_root: Optional[GroupNode] = None
 
         self.setScene(QtWidgets.QGraphicsScene())
         self.centerOn(0, 0)
-
-        self.setSceneRect(INT_MIN / 2, INT_MIN / 2, INT_MAX, INT_MAX)
+        self.setSceneRect(-SCENE_BOUNDS, -SCENE_BOUNDS, SCENE_BOUNDS * 2, SCENE_BOUNDS * 2)
         self.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
         self.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
         self.setRenderHint(QtGui.QPainter.Antialiasing)
@@ -81,113 +178,123 @@ class _NkGraphView(QtWidgets.QGraphicsView):
         self.setResizeAnchor(QtWidgets.QGraphicsView.ViewportAnchor.AnchorViewCenter)
 
     def setScene(self, scene: Optional[QtWidgets.QGraphicsScene]) -> None:
-        """Set scene for view to display and setup selection signal.
-
-        Args:
-            scene: Scene to Display.
-
-        """
         super().setScene(scene)
         if scene:
             scene.selectionChanged.connect(self.selectionChanged.emit)
+            if isinstance(scene, NkScene):
+                scene.nodesMoved.connect(
+                    self._onSceneNodesMoved, QtCore.Qt.UniqueConnection
+                )
+                scene.backdropResized.connect(
+                    self._onBackdropResized, QtCore.Qt.UniqueConnection
+                )
+
+    def _onSceneNodesMoved(self, moves) -> None:
+        self._graph_widget.undoStack().push(MoveNodesCommand(self._graph_widget, moves))
+
+    def _onBackdropResized(self, node, old_size, new_size) -> None:
+        self._graph_widget.undoStack().push(
+            ResizeBackdropCommand(self._graph_widget, node, old_size, new_size)
+        )
+
+    def currentContainerNode(self) -> Optional[Node]:
+        scene = self.scene()
+        if isinstance(scene, NkScene):
+            return scene.groupNode().nk_node
+        return self.root
 
     def setSelectStateOnNode(self, node_path: str, state: bool) -> None:
-        """Set selection stata on node.
-
-        Args:
-            node_path: Path to node to set selection state on.
-            state: If True select node else deselect node.
-
-        """
-        gui_node: GroupNode = self._scene_map.get(node_path)
+        gui_node = self._scene_map.get(node_path)
         if gui_node:
             gui_node.setSelected(state)
 
-    def guiNodeFromPath(self, node_path: str) -> Union[GuiNode, None]:
-        """Get gui-node form node path.
-
-        Args:
-            node_path: Node path to get gui node from.
-
-        Returns:
-
-        """
+    def guiNodeFromPath(self, node_path: str) -> Optional[GuiNode]:
         return self._scene_map.get(node_path)
 
     def dragEnterEvent(self, event: QtGui.QDragEnterEvent) -> None:
-        """Process drag enter event (drag file on to node graph).
-
-        Args:
-            event: Event to process.
-
-        """
-        if all(url.path().endswith(".nk") for url in event.mimeData().urls()):
-            event.accept()
+        urls = event.mimeData().urls()
+        if urls and all(
+            url.toLocalFile().lower().endswith((".nk", ".gizmo")) for url in urls
+        ):
+            event.acceptProposedAction()
             return
         event.ignore()
 
     def dragMoveEvent(self, event: QtGui.QDragMoveEvent) -> None:
-        """If ``dragEnterEvent`` has accepted the event, accept it and move on.
-
-        Args:
-            event: Event to process.
-
-        """
-        event.accept()
+        event.acceptProposedAction()
 
     def dropEvent(self, event: QtGui.QDropEvent) -> None:
-        """Load nk file.
-
-        Args:
-            event: Event to process.
-
-        """
         for url in event.mimeData().urls():
-            self.loadNk(url.toLocalFile())
-            return
-        event.accept()
+            local = url.toLocalFile()
+            if local:
+                self._graph_widget.requestLoadNk(local)
+                event.acceptProposedAction()
+                return
 
     def keyPressEvent(self, event: QtGui.QKeyEvent) -> None:
-        """Process key press events.
+        key = event.key()
+        mods = event.modifiers()
 
-        Args:
-            event: Event to process.
-
-        """
-        if event.key() == QtCore.Qt.Key_F:
-            self.frameSelected()  # Frame selected nodes in graph.
+        if key == QtCore.Qt.Key_Space:
+            self._space_held = True
+            self.setCursor(QtCore.Qt.OpenHandCursor)
+            event.accept()
+            return
+        if key == QtCore.Qt.Key_F and mods == QtCore.Qt.NoModifier:
+            self.frameSelected()
+            event.accept()
+            return
+        if key == QtCore.Qt.Key_Tab and mods == QtCore.Qt.NoModifier:
+            self._openTabCreator(self.mapFromGlobal(QtGui.QCursor.pos()))
+            event.accept()
+            return
+        if key == QtCore.Qt.Key_Period and mods == QtCore.Qt.NoModifier:
+            self._graph_widget.addNodeAtScenePos(
+                "Dot", self.mapToScene(self.mapFromGlobal(QtGui.QCursor.pos()))
+            )
+            event.accept()
+            return
+        if key == QtCore.Qt.Key_D and mods == QtCore.Qt.NoModifier:
+            self._graph_widget.toggleDisableSelected()
+            event.accept()
+            return
+        if key == QtCore.Qt.Key_Y and mods == QtCore.Qt.NoModifier:
+            self._graph_widget.connectSelectedNodes()
+            event.accept()
+            return
+        if key == QtCore.Qt.Key_Y and (mods & QtCore.Qt.ShiftModifier):
+            self._graph_widget.disconnectSelectedNodes()
+            event.accept()
+            return
+        if key in (QtCore.Qt.Key_Delete, QtCore.Qt.Key_Backspace):
+            bridge = not bool(mods & QtCore.Qt.ShiftModifier)
+            self._graph_widget.deleteSelected(bridge=bridge)
+            event.accept()
+            return
         super().keyPressEvent(event)
 
-    def mouseDoubleClickEvent(self, event: QtGui.QMouseEvent) -> None:
-        """Process mouse double click event.
-
-        Allow users to expand group nodes.
-
-
-        Args:
-            event: Event to process.
-
-        """
-        pos = event.pos()
-        gui_node: GroupNode = self.itemAt(pos)
-        if not gui_node or not isinstance(gui_node, GroupNode):
-            super().mouseDoubleClickEvent(event)
+    def keyReleaseEvent(self, event: QtGui.QKeyEvent) -> None:
+        if event.key() == QtCore.Qt.Key_Space:
+            self._space_held = False
+            if not self._panning:
+                self.unsetCursor()
+            event.accept()
             return
+        super().keyReleaseEvent(event)
 
-        self.stepIntoNode(gui_node)
+    def mouseDoubleClickEvent(self, event: QtGui.QMouseEvent) -> None:
+        item = self.itemAt(event_pos(event))
+        if isinstance(item, GroupNode):
+            self.stepIntoNode(item)
+            return
+        super().mouseDoubleClickEvent(event)
 
     def stepIntoNode(self, gui_node: GroupNode) -> None:
-        """Show node network inside node.
-
-        Args:
-            gui_node: Node to show content of.
-
-        """
         nk_node = gui_node.nk_node
-        if nk_node.children() or nk_node.Class() in ("Group", "Root"):
-            # Store last viewport position to use when exiting the group.
-            viewport_rect = self.mapToScene(self.viewport().geometry()).boundingRect()
-            self.scene().groupNode().setViewportRect(viewport_rect)
+        if nk_node.children() or nk_node.Class() in ("Group", "Root", "LiveGroup", "Gizmo"):
+            if isinstance(self.scene(), NkScene):
+                viewport_rect = self.mapToScene(self.viewport().geometry()).boundingRect()
+                self.scene().groupNode().setViewportRect(viewport_rect)
 
             self.scene().clearSelection()
             self.setScene(gui_node.getScene())
@@ -200,136 +307,428 @@ class _NkGraphView(QtWidgets.QGraphicsView):
             self.sceneChanged.emit(gui_node)
 
     def frameSelected(self) -> None:
-        """Frame selected nodes in graph is nodes are selected else frame scene."""
-        selected = self.scene().selectedItems()
+        selected = [i for i in self.scene().selectedItems() if not isinstance(i, ConnectionLine)]
         box = QtCore.QRectF()
         for item in selected:
-            item: QtWidgets.QGraphicsItem = item
             box = box.united(item.sceneBoundingRect())
 
-        box = box if selected else self.scene().itemsBoundingRect()
+        if box.isNull():
+            box = self.scene().itemsBoundingRect()
+        if box.isNull():
+            box = QtCore.QRectF(-200, -150, 400, 300)
 
-        box_in_screen_space: QtCore.QRect = self.mapFromScene(box).boundingRect()
-
+        box_in_screen_space = self.mapFromScene(box).boundingRect()
         screen_rect = self.viewport().rect()
         offset = 40
         if (
             box_in_screen_space.width() < screen_rect.width()
             or box_in_screen_space.height() < screen_rect.height()
         ):
-            box.adjust(-offset // 2, -offset // 2, offset, offset)
+            box.adjust(-offset / 2.0, -offset / 2.0, float(offset), float(offset))
 
         self.fitInView(box, QtCore.Qt.KeepAspectRatio)
 
+    def newScene(self) -> None:
+        self._scene_map = {}
+        self.root = Node("Root", {"inputs": 0, "name": "Untitled.nk"})
+        self.gui_root = GroupNode(self.root, self._scene_map)
+        self.setScene(self.gui_root.getScene())
+        self.resetTransform()
+        self.centerOn(0, 0)
+        self.sceneLoaded.emit(self.gui_root)
+
     @qt_cursor
     def loadNk(self, file_path: str) -> None:
-        """Load nuke script in graph view.
-
-        Args:
-            file_path: File path to nuke script.
-
-        """
-        if not file_path.endswith(".nk"):
+        if not file_path.lower().endswith((".nk", ".gizmo")):
             self.setScene(QtWidgets.QGraphicsScene())
             self.sceneLoaded.emit(None)
             return
 
         self._scene_map = {}
         self.root = parseNk(file_path)
-
         self.gui_root = GroupNode(self.root, self._scene_map)
         self.setScene(self.gui_root.getScene())
         self.frameSelected()
         self.sceneLoaded.emit(self.gui_root)
         self.scenePath.emit(file_path)
 
+    def _findDagNodeAt(self, scene_pos: QtCore.QPointF) -> Optional[DagNode]:
+        for item in self.scene().items(scene_pos):
+            if isinstance(item, PortItem):
+                return item.parent_node
+            if isinstance(item, DagNode):
+                return item
+        return None
+
+    def _findPortAt(self, scene_pos: QtCore.QPointF) -> Optional[PortItem]:
+        for item in self.scene().items(scene_pos):
+            if isinstance(item, PortItem):
+                return item
+        return None
+
+    def _startWireDrag(self, start_pos: QtCore.QPointF) -> None:
+        self._wire_drag_line = TempConnectionLine(start_pos)
+        self.scene().addItem(self._wire_drag_line)
+
+    def _finishWireDrag(self, scene_pos: QtCore.QPointF) -> None:
+        if self._wire_drag_line:
+            if self._wire_drag_line.scene() is self.scene():
+                self.scene().removeItem(self._wire_drag_line)
+            self._wire_drag_line = None
+
+        port = self._findPortAt(scene_pos)
+        dag = self._findDagNodeAt(scene_pos)
+
+        if self._wire_mode == "from_out" and self._wire_source_node is not None:
+            target_node: Optional[Node] = None
+            slot = 0
+            if port and port.port_type == "in":
+                target_node = port.parent_node.nk_node
+                slot = port.index
+            elif dag and dag.nk_node is not self._wire_source_node:
+                target_node = dag.nk_node
+                slot = self._pickBestFreeSlot(target_node)
+
+            if target_node is not None and not wouldCreateCycle(
+                self._wire_source_node, target_node
+            ):
+                self._graph_widget.undoStack().push(
+                    ConnectCommand(
+                        self._graph_widget, self._wire_source_node, target_node, slot
+                    )
+                )
+            elif target_node is not None:
+                self.statusMessage.emit("Cannot connect: cycle detected!")
+
+        elif self._wire_mode == "from_in" and self._wire_target_node is not None:
+            if dag and dag.nk_node is not self._wire_target_node:
+                if not wouldCreateCycle(dag.nk_node, self._wire_target_node):
+                    self._graph_widget.undoStack().push(
+                        ConnectCommand(
+                            self._graph_widget,
+                            dag.nk_node,
+                            self._wire_target_node,
+                            self._wire_target_slot,
+                        )
+                    )
+                else:
+                    self.statusMessage.emit("Cannot connect: cycle detected!")
+
+        elif self._wire_mode == "rewire" and self._rewire_old_target is not None:
+            if port and port.port_type == "in":
+                new_target = port.parent_node.nk_node
+                new_slot = port.index
+            elif dag:
+                new_target = dag.nk_node
+                new_slot = self._pickBestFreeSlot(new_target)
+            else:
+                new_target = None
+                new_slot = 0
+
+            if (
+                new_target is not None
+                and self._wire_source_node is not None
+                and not wouldCreateCycle(self._wire_source_node, new_target)
+            ):
+                stack = self._graph_widget.undoStack()
+                stack.beginMacro("Rewire")
+                stack.push(
+                    DisconnectCommand(
+                        self._graph_widget, self._rewire_old_target, self._rewire_old_slot
+                    )
+                )
+                stack.push(
+                    ConnectCommand(
+                        self._graph_widget, self._wire_source_node, new_target, new_slot
+                    )
+                )
+                stack.endMacro()
+            elif new_target is None:
+                # Dropped on empty canvas -> disconnect wire.
+                self._graph_widget.undoStack().push(
+                    DisconnectCommand(
+                        self._graph_widget, self._rewire_old_target, self._rewire_old_slot
+                    )
+                )
+
+        self._wire_mode = None
+        self._wire_source_node = None
+        self._wire_target_node = None
+        self._rewire_old_target = None
+
+    @staticmethod
+    def _pickBestFreeSlot(target_node: Node) -> int:
+        slots = target_node.inputSlots()
+        for i, inp in enumerate(slots):
+            if inp is None:
+                return i
+        if target_node.Class() in (
+            "Merge2",
+            "Switch",
+            "Scene",
+            "Viewer",
+            "Group",
+            "ContactSheet",
+            "AppendClip",
+        ):
+            return len(slots)
+        return 0
+
+    def mousePressEvent(self, event: QtGui.QMouseEvent) -> None:
+        pos = event_pos(event)
+        if event.button() == QtCore.Qt.MouseButton.MiddleButton or (
+            event.button() == QtCore.Qt.MouseButton.LeftButton
+            and (self._space_held or bool(event.modifiers() & QtCore.Qt.AltModifier))
+        ):
+            self._panning = True
+            self._last_mouse_pos = pos
+            self.setCursor(QtCore.Qt.ClosedHandCursor)
+            event.accept()
+            return
+
+        if event.button() == QtCore.Qt.MouseButton.LeftButton:
+            scene_pos = self.mapToScene(pos)
+            port = self._findPortAt(scene_pos)
+            if port is not None:
+                if port.port_type == "out":
+                    self._wire_mode = "from_out"
+                    self._wire_source_node = port.parent_node.nk_node
+                    self._startWireDrag(port.sceneCenter())
+                else:
+                    self._wire_mode = "from_in"
+                    self._wire_target_node = port.parent_node.nk_node
+                    self._wire_target_slot = port.index
+                    self._startWireDrag(port.sceneCenter())
+                event.accept()
+                return
+
+            item = self.itemAt(pos)
+            if isinstance(item, ConnectionLine) and (
+                item.isSelected()
+                or QtCore.QLineF(scene_pos, item.line().p1()).length() < 20.0
+            ):
+                # Dragging near arrow/head end of a wire lets you rewire or drop to disconnect.
+                if QtCore.QLineF(scene_pos, item.line().p1()).length() < 24.0:
+                    self._wire_mode = "rewire"
+                    self._wire_source_node = item.source.nk_node
+                    self._rewire_old_target = item.target.nk_node
+                    self._rewire_old_slot = item.input_index
+                    self._startWireDrag(item.source.center())
+                    event.accept()
+                    return
+
+        if event.button() == QtCore.Qt.MouseButton.RightButton:
+            self._showContextMenu(pos)
+            event.accept()
+            return
+
+        super().mousePressEvent(event)
+
     def mouseMoveEvent(self, event: QtGui.QMouseEvent) -> None:
-        """Process mouse move event.
-
-        Args:
-            event: Event to process.
-
-        """
-        if event.buttons() == QtCore.Qt.MouseButton.MiddleButton:
-            mouse_delta = self.mapToScene(event.pos()) - self.mapToScene(
-                self._last_mouse_pos
-            )
-
+        pos = event_pos(event)
+        if self._panning:
+            mouse_delta = self.mapToScene(pos) - self.mapToScene(self._last_mouse_pos)
             self.pan(mouse_delta)
-            self._last_mouse_pos = event.pos()
+            self._last_mouse_pos = pos
+            event.accept()
+            return
+
+        if self._wire_drag_line is not None:
+            scene_pos = self.mapToScene(pos)
+            self._wire_drag_line.updateEnd(scene_pos)
+            dag = self._findDagNodeAt(scene_pos)
+            valid = True
+            if dag is not None:
+                if self._wire_mode in ("from_out", "rewire") and self._wire_source_node:
+                    valid = not wouldCreateCycle(self._wire_source_node, dag.nk_node)
+                elif self._wire_mode == "from_in" and self._wire_target_node:
+                    valid = not wouldCreateCycle(dag.nk_node, self._wire_target_node)
+            self._wire_drag_line.setValid(valid)
             event.accept()
             return
 
         super().mouseMoveEvent(event)
-        self._last_mouse_pos = event.pos()
+        self._last_mouse_pos = pos
 
-    def mousePressEvent(self, event: QtGui.QMouseEvent) -> None:
-        """Process mouse click event.
-
-        Args:
-            event: Event to process.
-
-        """
-        if event.buttons() == QtCore.Qt.MiddleButton:
+    def mouseReleaseEvent(self, event: QtGui.QMouseEvent) -> None:
+        if self._panning:
+            self._panning = False
+            self.setCursor(
+                QtCore.Qt.OpenHandCursor if self._space_held else QtCore.Qt.ArrowCursor
+            )
+            if not self._space_held:
+                self.unsetCursor()
             event.accept()
             return
-        super().mousePressEvent(event)
+
+        if self._wire_drag_line is not None:
+            self._finishWireDrag(self.mapToScene(event_pos(event)))
+            event.accept()
+            return
+
+        super().mouseReleaseEvent(event)
 
     def wheelEvent(self, event: QtGui.QWheelEvent) -> None:
-        """Process wheel event. Implement zoom in / out.
-
-        Args:
-            event: Event to process.
-
-        """
         event.accept()
-        delta = 1.0
-        delta += 0.1 if event.angleDelta().y() > 0 else -0.1
-        horizontal_scale = self.transform().m11() * delta
-
-        # Max zoom in.
-        if horizontal_scale > 4 and delta > 1:
+        pixel_y = event.pixelDelta().y()
+        angle_y = event.angleDelta().y()
+        step = pixel_y if pixel_y != 0 else angle_y
+        if step == 0:
+            return
+        factor = 1.08 if step > 0 else 1.0 / 1.08
+        current_scale = self.transform().m11()
+        new_scale = current_scale * factor
+        if new_scale > 6.0 and factor > 1.0:
+            return
+        if new_scale < 0.05 and factor < 1.0:
             return
         self.setTransformationAnchor(
             QtWidgets.QGraphicsView.ViewportAnchor.AnchorUnderMouse
         )
-        self.scale(delta, delta)
+        self.scale(factor, factor)
+
+    def zoomBy(self, factor: float) -> None:
+        new_scale = self.transform().m11() * factor
+        if 0.05 <= new_scale <= 6.0:
+            self.setTransformationAnchor(
+                QtWidgets.QGraphicsView.ViewportAnchor.AnchorViewCenter
+            )
+            self.scale(factor, factor)
 
     def pan(self, delta: QtCore.QPointF) -> None:
-        """Pan view.
-
-        Args:
-            delta: Delta to translate view with.
-
-        """
-
         self.setTransformationAnchor(QtWidgets.QGraphicsView.ViewportAnchor.NoAnchor)
         self.translate(delta.x(), delta.y())
 
-    def drawBackground(self, painter: QtGui.QPainter, rect: QtCore.QRect) -> None:
-        """Draw graph background.
-
-        Args:
-            painter: Class to paint with.
-            rect: Rect to paint on
-
-        """
+    def drawBackground(self, painter: QtGui.QPainter, rect: QtCore.QRectF) -> None:
         painter.fillRect(rect, QtGui.QColor(59, 59, 59))
+
+    def _openTabCreator(self, view_pos: QtCore.QPoint) -> None:
+        popup = NodeCreatorPopup(self)
+        popup.move(self.mapToGlobal(view_pos))
+        if popup.exec() == QtWidgets.QDialog.Accepted and popup.selected_class:
+            self._graph_widget.addNodeAtScenePos(
+                popup.selected_class, self.mapToScene(view_pos)
+            )
+
+    def _showContextMenu(self, view_pos: QtCore.QPoint) -> None:
+        scene_pos = self.mapToScene(view_pos)
+        item = self.itemAt(view_pos)
+        menu = QtWidgets.QMenu(self)
+
+        if isinstance(item, ConnectionLine):
+            act_dot = menu.addAction("Insert Dot on Wire")
+            act_disc = menu.addAction("Disconnect Wire (Del)")
+            chosen = menu.exec(self.mapToGlobal(view_pos))
+            if chosen == act_dot:
+                parent = self.currentContainerNode()
+                if parent is not None:
+                    self._graph_widget.undoStack().push(
+                        InsertDotOnWireCommand(
+                            self._graph_widget,
+                            parent,
+                            item.source.nk_node,
+                            item.target.nk_node,
+                            item.input_index,
+                            int(round(scene_pos.x())),
+                            int(round(scene_pos.y())),
+                        )
+                    )
+            elif chosen == act_disc:
+                self._graph_widget.undoStack().push(
+                    DisconnectCommand(
+                        self._graph_widget, item.target.nk_node, item.input_index
+                    )
+                )
+            return
+
+        if isinstance(item, DagNode) or (
+            isinstance(item, PortItem) and isinstance(item.parent_node, DagNode)
+        ):
+            dag = item.parent_node if isinstance(item, PortItem) else item
+            if not dag.isSelected():
+                self.scene().clearSelection()
+                dag.setSelected(True)
+
+            act_enter = (
+                menu.addAction("Enter Group")
+                if isinstance(dag, GroupNode)
+                else None
+            )
+            act_disable = menu.addAction("Toggle Disable (D)")
+            act_connect = menu.addAction("Connect Selected (Y)")
+            act_disc = menu.addAction("Disconnect Inputs (Shift+Y)")
+            menu.addSeparator()
+            act_copy = menu.addAction("Copy")
+            act_dup = menu.addAction("Duplicate")
+            menu.addSeparator()
+            act_del_bridge = menu.addAction("Delete (Bridge Pipe) (Del)")
+            act_del_only = menu.addAction("Delete (Disconnect) (Shift+Del)")
+
+            chosen = menu.exec(self.mapToGlobal(view_pos))
+            if chosen is None:
+                return
+            if chosen == act_enter and isinstance(dag, GroupNode):
+                self.stepIntoNode(dag)
+            elif chosen == act_disable:
+                self._graph_widget.toggleDisableSelected()
+            elif chosen == act_connect:
+                self._graph_widget.connectSelectedNodes()
+            elif chosen == act_disc:
+                self._graph_widget.disconnectSelectedNodes()
+            elif chosen == act_copy:
+                self._graph_widget.copySelected()
+            elif chosen == act_dup:
+                self._graph_widget.duplicateSelected()
+            elif chosen == act_del_bridge:
+                self._graph_widget.deleteSelected(bridge=True)
+            elif chosen == act_del_only:
+                self._graph_widget.deleteSelected(bridge=False)
+            return
+
+        # Canvas menu
+        act_add = menu.addAction("Add Node... (Tab)")
+        act_dot = menu.addAction("Add Dot (.)")
+        act_backdrop = menu.addAction("Add BackdropNode")
+        act_note = menu.addAction("Add StickyNote")
+        menu.addSeparator()
+        act_paste = menu.addAction("Paste")
+        act_paste.setEnabled(bool(self._graph_widget._clipboard))
+        act_frame = menu.addAction("Frame All / Selected (F)")
+
+        chosen = menu.exec(self.mapToGlobal(view_pos))
+        if chosen == act_add:
+            self._openTabCreator(view_pos)
+        elif chosen == act_dot:
+            self._graph_widget.addNodeAtScenePos("Dot", scene_pos)
+        elif chosen == act_backdrop:
+            self._graph_widget.addNodeAtScenePos("BackdropNode", scene_pos)
+        elif chosen == act_note:
+            self._graph_widget.addNodeAtScenePos("StickyNote", scene_pos)
+        elif chosen == act_paste:
+            self._graph_widget.pasteAtScenePos(scene_pos)
+        elif chosen == act_frame:
+            self.frameSelected()
 
 
 class NukeNodeGraphWidget(QtWidgets.QWidget):
-    """Nuke node-graph widget."""
+    """Nuke node-graph widget with editing, Undo/Redo, and group navigation."""
 
     scenePath = QtCore.Signal(str)
     sceneLoaded = QtCore.Signal(object)
     selectionChanged = QtCore.Signal(object)
+    graphModified = QtCore.Signal(bool)  # rebuild_outliner
+    loadRequested = QtCore.Signal(str)
+    statusMessage = QtCore.Signal(str)
 
     def __init__(self, parent: Optional[QtWidgets.QWidget] = None):
-        super(NukeNodeGraphWidget, self).__init__(parent)
+        super().__init__(parent)
+        self._undo_stack = QtGui.QUndoStack(self)
+        self._clipboard: List[Node] = []
+
         self.nav_bar = NavigationBar(self)
         self._view = _NkGraphView(self)
         font = QtGui.QFont()
-        font.setPointSize(14)
+        font.setPointSize(12)
         self.nav_bar.setFont(font)
 
         layout = QtWidgets.QVBoxLayout()
@@ -345,48 +744,230 @@ class NukeNodeGraphWidget(QtWidgets.QWidget):
         self._view.sceneLoaded.connect(self._sceneLoadedCallback)
         self._view.sceneLoaded.connect(self.sceneLoaded.emit)
         self._view.scenePath.connect(self.scenePath.emit)
+        self._view.statusMessage.connect(self.statusMessage.emit)
         self.nav_bar.change_path.connect(self._changeSceneCallback)
         self._view.selectionChanged.connect(self._selectionChangedCallback)
 
-        self.loadNk = self._view.loadNk
         self.frameSelected = self._view.frameSelected
 
+    def undoStack(self) -> QtGui.QUndoStack:
+        return self._undo_stack
+
+    def rootNode(self) -> Optional[Node]:
+        return self._view.root
+
+    def currentContainerNode(self) -> Optional[Node]:
+        return self._view.currentContainerNode()
+
+    def loadNk(self, file_path: str) -> None:
+        self._undo_stack.clear()
+        self._view.loadNk(file_path)
+
+    def newScene(self) -> None:
+        self._undo_stack.clear()
+        self._view.newScene()
+
+    def requestLoadNk(self, file_path: str) -> None:
+        self.loadRequested.emit(file_path)
+
     def privateApi(self) -> _PrivateApi:
-        """API to interact with `QGraphicsScene` and `QGraphicsView`."""
         return self._private_api
 
     def selectedNodes(self) -> Tuple[Node, ...]:
-        """Get selected nodes as nk_parser nodes."""
         return tuple(
-            [
-                node.nk_node
-                for node in self._view.scene().selectedItems()
-                if isinstance(node, GuiNode)
-            ]
+            item.nk_node
+            for item in self._view.scene().selectedItems()
+            if hasattr(item, "nk_node")
         )
 
-    def _sceneLoadedCallback(self, root_node: GroupNode) -> None:
-        """Scene loaded callback to deal with nav_bar.
+    def selectedWires(self) -> Tuple[ConnectionLine, ...]:
+        return tuple(
+            item
+            for item in self._view.scene().selectedItems()
+            if isinstance(item, ConnectionLine)
+        )
 
-        Args:
-            root_node: New root node of scene.
+    def selectNodeObjects(self, nodes: List[Node]) -> None:
+        scene = self._view.scene()
+        if not isinstance(scene, NkScene):
+            return
+        scene.clearSelection()
+        for n in nodes:
+            gui = scene.guiNodeFor(n)
+            if gui:
+                gui.setSelected(True)
 
-        """
+    def refreshNodeVisual(self, node: Node) -> None:
+        scene = self._view.scene()
+        if isinstance(scene, NkScene):
+            scene.updateNodeVisual(node)
+
+    def notifyGraphModified(self, rebuild_outliner: bool = False) -> None:
+        self.graphModified.emit(rebuild_outliner)
+
+    def onNodeAdded(self, parent: Node, node: Node) -> None:
+        gui_parent = self._view.guiNodeFromPath(parent.path())
+        if isinstance(gui_parent, GroupNode):
+            gui_parent.getScene().addGuiNode(node, rebuild_wires=True)
+            self.selectNodeObjects([node])
+        self.graphModified.emit(True)
+
+    def onNodeRemoved(self, parent: Node, node: Node) -> None:
+        gui_parent = self._view.guiNodeFromPath(parent.path())
+        if isinstance(gui_parent, GroupNode):
+            gui_parent.getScene().removeGuiNode(node, rebuild_wires=True)
+        self.graphModified.emit(True)
+
+    def onNodesBulkChanged(self, parent: Optional[Node]) -> None:
+        if parent is None:
+            return
+        gui_parent = self._view.guiNodeFromPath(parent.path())
+        if not isinstance(gui_parent, GroupNode):
+            return
+        scene = gui_parent.getScene()
+        current_children = set(parent.children())
+        existing_gui = set(scene._node_map.keys())
+        for removed in existing_gui - current_children:
+            scene.removeGuiNode(removed, rebuild_wires=False)
+        for added in current_children - existing_gui:
+            scene.addGuiNode(added, rebuild_wires=False)
+        scene.rebuildConnections()
+        self.graphModified.emit(True)
+
+    def onWiringChanged(self, parent: Optional[Node]) -> None:
+        if parent is None:
+            return
+        gui_parent = self._view.guiNodeFromPath(parent.path())
+        if isinstance(gui_parent, GroupNode):
+            gui_parent.getScene().rebuildConnections()
+        self.graphModified.emit(False)
+
+    def onNodeRenamed(self, node: Node) -> None:
+        scene = self._view.scene()
+        if isinstance(scene, NkScene):
+            scene.refreshSceneMapKeys()
+            scene.updateNodeVisual(node)
+        self.graphModified.emit(True)
+
+    def addNodeAtScenePos(self, class_: str, scene_pos: QtCore.QPointF) -> None:
+        parent = self.currentContainerNode()
+        if parent is None:
+            return
+        selected = self.selectedNodes()
+        upstream = selected[0] if selected else None
+        if upstream is not None and class_ not in ("BackdropNode", "StickyNote"):
+            x = int(upstream.xpos() or 0)
+            y = int((upstream.ypos() or 0) + 70)
+        else:
+            x = int(round(scene_pos.x()))
+            y = int(round(scene_pos.y()))
+        new_node = createNode(class_, parent=None, xpos=x, ypos=y)
+        from nuke_parser.parser import uniqueNodeName
+
+        new_node._knobs["name"] = uniqueNodeName(parent, class_)
+        connect_from = upstream if new_node.inputCount() > 0 else None
+        self._undo_stack.push(
+            AddNodeCommand(self, parent, new_node, connect_from=connect_from, connect_slot=0)
+        )
+
+    def deleteSelected(self, bridge: bool = True) -> None:
+        wires = self.selectedWires()
+        nodes = list(self.selectedNodes())
+        parent = self.currentContainerNode()
+
+        if nodes and parent is not None:
+            self._undo_stack.push(
+                DeleteNodesCommand(self, parent, nodes, bridge=bridge)
+            )
+            return
+
+        if wires:
+            self._undo_stack.beginMacro("Disconnect Wire(s)")
+            for w in wires:
+                self._undo_stack.push(
+                    DisconnectCommand(self, w.target.nk_node, w.input_index)
+                )
+            self._undo_stack.endMacro()
+
+    def toggleDisableSelected(self) -> None:
+        nodes = list(self.selectedNodes())
+        if nodes:
+            self._undo_stack.push(ToggleDisableCommand(self, nodes))
+
+    def connectSelectedNodes(self) -> None:
+        nodes = list(self.selectedNodes())
+        if len(nodes) < 2:
+            self.statusMessage.emit("Select at least 2 nodes to connect (source then target).")
+            return
+        # Sort top-to-bottom by ypos so pipe flows naturally downward.
+        ordered = sorted(nodes, key=lambda n: (n.ypos() or 0, n.xpos() or 0))
+        self._undo_stack.beginMacro("Connect Nodes")
+        for src, tgt in zip(ordered, ordered[1:]):
+            if not wouldCreateCycle(src, tgt):
+                slot = _NkGraphView._pickBestFreeSlot(tgt)
+                self._undo_stack.push(ConnectCommand(self, src, tgt, slot))
+        self._undo_stack.endMacro()
+
+    def disconnectSelectedNodes(self) -> None:
+        nodes = list(self.selectedNodes())
+        if not nodes:
+            return
+        self._undo_stack.beginMacro("Disconnect Inputs")
+        for n in nodes:
+            for idx, inp in enumerate(n.inputSlots()):
+                if inp is not None:
+                    self._undo_stack.push(DisconnectCommand(self, n, idx))
+        self._undo_stack.endMacro()
+
+    def copySelected(self) -> None:
+        nodes = list(self.selectedNodes())
+        if nodes:
+            self._clipboard = nodes
+            self.statusMessage.emit(f"Copied {len(nodes)} node(s)")
+
+    def pasteAtScenePos(self, scene_pos: Optional[QtCore.QPointF] = None) -> None:
+        parent = self.currentContainerNode()
+        if not self._clipboard or parent is None:
+            return
+        if scene_pos is not None:
+            min_x = min((n.xpos() or 0) for n in self._clipboard)
+            min_y = min((n.ypos() or 0) for n in self._clipboard)
+            offset = (int(round(scene_pos.x() - min_x)), int(round(scene_pos.y() - min_y)))
+        else:
+            offset = (40, 40)
+        self._undo_stack.push(PasteNodesCommand(self, parent, self._clipboard, offset=offset))
+
+    def duplicateSelected(self) -> None:
+        nodes = list(self.selectedNodes())
+        parent = self.currentContainerNode()
+        if nodes and parent is not None:
+            self._undo_stack.push(PasteNodesCommand(self, parent, nodes, offset=(40, 40)))
+
+    def selectAll(self) -> None:
+        for item in self._view.scene().items():
+            if hasattr(item, "nk_node"):
+                item.setSelected(True)
+
+    def zoomIn(self) -> None:
+        self._view.zoomBy(1.2)
+
+    def zoomOut(self) -> None:
+        self._view.zoomBy(1.0 / 1.2)
+
+    def resetZoom(self) -> None:
+        self._view.resetTransform()
+
+    def _sceneLoadedCallback(self, root_node: Optional[GroupNode]) -> None:
         self.nav_bar.clear()
-        self.nav_bar.addItem(root_node)
+        if root_node is not None:
+            self.nav_bar.addItem(root_node)
 
     def _changeSceneCallback(self, node: GroupNode) -> None:
-        """Callback when nav_bar want's to change the group node to view.
-
-        Args:
-            node: Node to view children of.
-
-        """
-        # Store the current viewport position if the user wants to set into the group again.
-        viewport_rect = self._view.mapToScene(
-            self._view.viewport().geometry()
-        ).boundingRect()
-        self._view.scene().groupNode().setViewportRect(viewport_rect)
+        if isinstance(self._view.scene(), NkScene):
+            viewport_rect = self._view.mapToScene(
+                self._view.viewport().geometry()
+            ).boundingRect()
+            self._view.scene().groupNode().setViewportRect(viewport_rect)
 
         self._view.setScene(node.getScene())
         self._view.scene().clearSelection()
@@ -398,61 +979,38 @@ class NukeNodeGraphWidget(QtWidgets.QWidget):
             self.frameSelected()
 
     def _selectionChangedCallback(self) -> None:
-        """Callback to emit selection change."""
         self.selectionChanged.emit(
-            [gui_node.nk_node.path() for gui_node in self._view.scene().selectedItems()]
+            [
+                item.nk_node.path()
+                for item in self._view.scene().selectedItems()
+                if hasattr(item, "nk_node")
+            ]
         )
 
     def showEvent(self, event: QtGui.QShowEvent) -> None:
-        """Process show event.
-
-        Args:
-            event: Event to process.
-
-        """
         super().showEvent(event)
         self.frameSelected()
 
     def selectNodes(self, node_paths: List[str]) -> None:
-        """Select nodes in node graph.
-
-        Args:
-            node_paths: Node path to select in view.
-
-        """
         for path in node_paths:
             self._view.setSelectStateOnNode(path, True)
 
     def deselectNodes(self, node_paths: List[str]) -> None:
-        """Deselect node in node graph.
-
-        Args:
-            node_paths: Node path to deselect in view.
-
-        """
         for path in node_paths:
             self._view.setSelectStateOnNode(path, False)
 
     def navigateToNode(self, path: str) -> None:
-        """Step into node from node path.
-
-        Args:
-            path: Node path to step into.
-
-        """
         gui_node = self._view.guiNodeFromPath(path)
         if not gui_node:
             return
-
         if not (
             gui_node.nk_node.isGizmo()
-            or gui_node.nk_node.Class() in ("Group", "LiveGroup")
+            or gui_node.nk_node.Class() in ("Group", "LiveGroup", "Gizmo", "VariableGroup")
         ):
             return
+
         nodes = []
-
-        node = gui_node.nk_node
-
+        node: Optional[Node] = gui_node.nk_node
         while node:
             nodes.insert(0, self._view.guiNodeFromPath(node.path()))
             node = node.parent()
@@ -460,20 +1018,6 @@ class NukeNodeGraphWidget(QtWidgets.QWidget):
         if self.nav_bar.getHead() == gui_node:
             return
         self.nav_bar.clear()
-        for node in nodes:
-            self._view.stepIntoNode(node)
-
-
-def __test() -> None:
-    template = "../../../test_scenes/nested_group.nk"
-
-    app = QtWidgets.QApplication(sys.argv)
-    win = NukeNodeGraphWidget()
-    win.resize(1600, 1600)
-    win.loadNk(template)
-    win.show()
-    sys.exit(app.exec())
-
-
-if __name__ == "__main__":
-    __test()
+        for n in nodes:
+            if isinstance(n, GroupNode):
+                self._view.stepIntoNode(n)

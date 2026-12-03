@@ -1,29 +1,26 @@
 # Copyright (C) 2024  Max Wiklund
+# Modified (C) 2026  thomasthinhvu
 #
-# Licensed under the Apache License, Version 2.0 (the “License”);
+# Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #   http://www.apache.org/licenses/LICENSE-2.0
 #
 # Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an “AS IS” BASIS,
+# distributed under the License is distributed on an "AS IS" BASIS,
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-from nkview.icons import qresource
 from nkview.qt import QtGui
-
-qresource.qInitResources()
 
 # fmt: off
 BASE_SHAPE = (
     (-0.1, 0.0),
     (1.1, 0.0),
     (1.1, 0.25),
-    (-0.1, 0.25)
+    (-0.1, 0.25),
 )
-
 
 GEO_SHAPE = [
     [0, 0.26],
@@ -40,9 +37,6 @@ GEO_SHAPE = [
     [0, 0.04],
 ]
 
-
-
-
 READ_SHAPE = (
     (0.0, 0.0),
     (1.0, 0.0),
@@ -50,30 +44,28 @@ READ_SHAPE = (
     (0.0, 1.0),
 )
 
-
 VIEWER_SHAPE = (
-    (0.0, 0.1),  # left center
+    (0.0, 0.1),
     (0.05, 0.0),
     (0.95, 0.0),
-    (1.0, 0.1),  # right center.
+    (1.0, 0.1),
     (0.95, 0.2),
     (0.05, 0.2),
 )
 
-
 GIZMO_SHAPE = (
     (0.0, 0.0),
     (0.9, 0.0),
-    (1.0, 0.15),  # right center.
+    (1.0, 0.15),
     (0.9, 0.3),
     (0.0, 0.3),
 )
 
 GROUP_SHAPE = (
-    (0.0, 0.15),  # left center
+    (0.0, 0.15),
     (0.1, 0.0),
     (0.9, 0.0),
-    (1.0, 0.15),  # right center.
+    (1.0, 0.15),
     (0.9, 0.3),
     (0.1, 0.3),
 )
@@ -82,17 +74,15 @@ OUTPUT_SHAPE = (
     (0.1, 0.0),
     (0.9, 0.0),
     (1.0, 0.2),
-    (0.0, 0.2)
+    (0.0, 0.2),
 )
-
 
 INPUT_SHAPE = (
     (0.0, 0.0),
     (1.0, 0.0),
     (0.9, 0.2),
-    (0.1, 0.2)
+    (0.1, 0.2),
 )
-
 
 SCENE_3D_SHAPE = (
     (0.21, 0.155),
@@ -159,9 +149,7 @@ DOT_SHAPE = (
     (0.0412, 0.0191),
     (0.0691, 0.0049),
 )
-
 # fmt: on
-
 
 DISABLED_WIDGET_COLOR = QtGui.QColor(48, 48, 48)
 BORDER_COLOR = QtGui.QColor(13, 13, 13)
@@ -181,7 +169,6 @@ QWidget
     border-color: {BORDER_COLOR.name()};
 }}
 
-
 QWidget::disabled
 {{
     color: grey;
@@ -189,40 +176,30 @@ QWidget::disabled
     border-color: {DISABLED_WIDGET_COLOR.name()};
 }}
 
-
 QLabel
 {{
     background: transparent;
     border-radius: 2px;
 }}
 
-
 QLabel::disabled, QCheckBox:disabled
 {{
     background: transparent;
 }}
 
-
 QCheckBox
 {{
-    background: {FOREGROUND_COLOR.name()};
+    background: transparent;
 }}
 
-
-QCheckBox::indicator:disabled
+QLineEdit, QPlainTextEdit, QSpinBox, QDoubleSpinBox, QComboBox
 {{
-    border-radius: 3px;
-    border: 1px solid {DISABLED_WIDGET_COLOR.name()};
-    background: {FOREGROUND_COLOR.name()};
-}}
-
-
-
-QLineEdit{{
     border-radius: 2px;
     border-style: solid;
     border-width: 1px;
+    border-color: {BORDER_COLOR.name()};
     background: {DARK_BACKGROUND_COLOR.name()};
+    padding: 2px 4px;
 }}
 
 QPushButton
@@ -231,26 +208,19 @@ QPushButton
     border-style: solid;
     border-width: 1px;
     background: {WIDGET_COLOR_INPUT.name()};
+    padding: 2px 8px;
 }}
-
-
-QPushButton
-{{
-    padding: 1 5px;
-}}
-
 
 QPushButton::hover
 {{
     background: {SELECTED_COLOR.name()};
+    color: black;
 }}
-
 
 QPushButton::pressed
 {{
     background: {CLICKED_COLOR.name()};
 }}
-
 
 QGroupBox
 {{
@@ -259,11 +229,10 @@ QGroupBox
     margin-top: 9px;
     padding-top: 8px;
     padding-right: 4px;
-    padding-bottom: 0px;
+    padding-bottom: 4px;
     padding-left: 4px;
     background: rgb(60, 60, 60);
 }}
-
 
 QGroupBox::title
 {{
@@ -272,12 +241,10 @@ QGroupBox::title
     background: transparent;
     padding-left: 4px;
     padding-right: 4px;
-    position: absolute;
     left: 7px;
 }}
 
-
-QTreeView, QListView
+QTreeView, QListView, QTableWidget
 {{
     background: rgb(50, 50, 50);
     border-width: 1px;
@@ -286,64 +253,75 @@ QTreeView, QListView
     alternate-background-color: {FOREGROUND_COLOR.name()};
 }}
 
-
-
-QTableView::item:selected, QTreeView::item:selected
+QTableView::item:selected, QTreeView::item:selected, QListView::item:selected
 {{
     background: {SELECTED_COLOR.name()};
+    color: black;
 }}
-
-
-QHeaderView::down-arrow
-{{
-    width: 0;
-    height: 0;
-    border-left: 4px solid rgba(132, 132, 132, 0);
-    border-right: 4px solid rgba(132, 132, 132, 0);
-    border-top: 7px solid rgb(132, 132, 132);
-    margin-right: 7px;
-}}
-
 
 QHeaderView::section
 {{
     border: 1px solid rgb(25, 25, 25);
     border-right: 0;
     padding: 5px;
-    background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0.0 rgb(58, 58, 58), stop: 1.0 rgb(39, 39, 39) );
+    background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0.0 rgb(58, 58, 58), stop: 1.0 rgb(39, 39, 39));
 }}
 
-
-QHeaderView::up-arrow
+QMenuBar
 {{
-    width: 0;
-    height: 0;
-    border-left: 4px solid rgba(86, 86, 86, 0);
-    border-right: 4px solid rgba(86, 86, 86, 0);
-    border-bottom: 7px solid rgb(132, 132, 132);
-    margin-right: 7px;
+    background: rgb(38, 38, 38);
+}}
+
+QMenuBar::item:selected, QMenu::item:selected
+{{
+    background: {SELECTED_COLOR.name()};
+    color: black;
+}}
+
+QToolBar
+{{
+    background: rgb(42, 42, 42);
+    border-bottom: 1px solid rgb(20, 20, 20);
+    spacing: 4px;
+    padding: 2px;
+}}
+
+QStatusBar
+{{
+    background: rgb(35, 35, 35);
+    border-top: 1px solid rgb(20, 20, 20);
 }}
 """
 
-
 NUKE_NODE_COLORS = {
     "Merge2": "#3a4aa4",
+    "MergeExpression": "#3a4aa4",
+    "ChannelMerge": "#3a4aa4",
+    "Keymix": "#3a4aa4",
     "TimeEcho": "#9a8e48",
     "Inpaint2": "#b06c3b",
     "Copy": "#a33966",
     "Grade": "#637696",
     "ColorCorrect": "#637696",
+    "Exposure": "#637696",
+    "Shuffle": "#812d50",
     "Shuffle2": "#812d50",
     "CopyCat": "#812d50",
     "Remove": "#812d50",
     "TimeClip": "#8d8343",
+    "TimeOffset": "#8d8343",
+    "FrameHold": "#8d8343",
     "Clamp": "#7085aa",
     "Write": "#848401",
+    "Read": "#5c7a5c",
+    "DeepRead": "#5c7a5c",
+    "ReadGeo2": "#014500",
     "Scene": "#014500",
     "Axis3": "#014500",
     "Axis4": "#014500",
     "ScanlineRender": "#014500",
     "Camera3": "#014500",
+    "Camera4": "#014500",
     "DepthToPoints": "#014500",
     "Crop": "#906896",
     "Invert": "#798eb3",
@@ -357,4 +335,41 @@ NUKE_NODE_COLORS = {
     "Defocus": "#88542e",
     "CornerPin2D": "#735378",
     "Transform": "#745479",
+    "Tracker4": "#745479",
+    "Constant": "#606060",
+    "CheckerBoard2": "#606060",
+    "Dot": "#8c8c8c",
+    "NoOp": "#8c8c8c",
+    "Switch": "#6b6b6b",
+    "Group": "#5a6875",
+    "Viewer": "#555555",
 }
+
+COMMON_NODE_CLASSES = sorted(
+    set(NUKE_NODE_COLORS.keys())
+    | {
+        "BackdropNode",
+        "StickyNote",
+        "Input",
+        "Output",
+        "Dissolve",
+        "AppendClip",
+        "ContactSheet",
+        "Premult",
+        "Unpremult",
+        "OCIOColorSpace",
+        "OCIODisplay",
+        "VectorBlur",
+        "ZDefocus2",
+        "Keylight",
+        "IBKGizmo",
+        "IBKColour",
+        "Expression",
+        "Multiply",
+        "Add",
+        "Saturation",
+        "Glow2",
+        "Denoise2",
+        "DeepWrite",
+    }
+)

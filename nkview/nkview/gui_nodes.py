@@ -1,13 +1,14 @@
 # Copyright (C) 2024  Max Wiklund
+# Modified (C) 2026  thomasthinhvu
 #
-# Licensed under the Apache License, Version 2.0 (the “License”);
+# Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #   http://www.apache.org/licenses/LICENSE-2.0
 #
 # Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an “AS IS” BASIS,
+# distributed under the License is distributed on an "AS IS" BASIS,
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
@@ -20,15 +21,32 @@ from typing import Dict, List, Optional, Tuple, Type, Union
 import networkx as nx
 
 from nkview import constants
-from nkview.qt import QtCore, QtGui, QtWidgets, PYSIDE6
-from nuke_parser.parser import Node, ROOT_NODE_CLASSES
+from nkview.qt import QtCore, QtGui, QtWidgets, line_intersects
+from nuke_parser.parser import Node, ROOT_NODE_CLASSES, wouldCreateCycle
 from nuke_parser.stack import Stack
 
 SCALE = 80
-
 EDGE_LENGTH_MIN = 0.1
 ARROW_SIZE_CONNECTED = 7
 ARROW_HEAD_ANGLE = (3 * math.pi) / 15
+
+MULTI_INPUT_CLASSES = frozenset(
+    {
+        "Merge2",
+        "MergeExpression",
+        "ChannelMerge",
+        "Keymix",
+        "Copy",
+        "Switch",
+        "Dissolve",
+        "ContactSheet",
+        "AppendClip",
+        "Scene",
+        "ScanlineRender",
+        "Viewer",
+        "Group",
+    }
+)
 
 
 def polygonToLines(polygon: QtGui.QPolygonF) -> List[QtCore.QLineF]:
@@ -37,43 +55,25 @@ def polygonToLines(polygon: QtGui.QPolygonF) -> List[QtCore.QLineF]:
         lines.append(
             QtCore.QLineF(
                 polygon[i],
-                polygon[(i + 1) % polygon.size()],  # wrap around to the first point
+                polygon[(i + 1) % polygon.size()],
             )
         )
     return lines
 
 
 def defaultNodeColor(class_: str) -> QtGui.QColor:
-    """Get default node color from node class.
-
-    Args:
-        class_: Node class to get color for.
-
-    Returns:
-        Default node color.
-
-    """
     name = constants.NUKE_NODE_COLORS.get(class_, "#a3a3a3")
     return QtGui.QColor(name)
 
 
 @dataclass()
 class Shape:
-    """Class holding node shape."""
-
-    polygon: QtGui.QPolygonF  # Polygon to draw the node shape.
-    outline: QtGui.QPainterPath  # Outline of node shape.
-    selected: QtGui.QPolygonF  # Polygon to draw selected node.
+    polygon: QtGui.QPolygonF
+    outline: QtGui.QPainterPath
+    selected: QtGui.QPolygonF
 
 
 def _createShape(points: Tuple[Tuple[float, float], ...], scale: float = 1.0) -> Shape:
-    """Create shape object from node points
-
-    Args:
-        points: 2D node vertices of shape.
-        scale: Vertical scale of node shape.
-
-    """
     outline = QtGui.QPolygonF()
     selected = QtGui.QPolygonF()
 
@@ -97,79 +97,223 @@ def _createShape(points: Tuple[Tuple[float, float], ...], scale: float = 1.0) ->
 
 
 def shapeFromClass(node: Node, scale: float = 1.0) -> Shape:
-    """Get shape class from node.
-
-    Args:
-        node: Node to get shape for.
-        scale: Vertical scale of node shape.
-
-    Returns:
-        Shape of node.
-
-    """
-
     if node.isGizmo():
         return _createShape(constants.GIZMO_SHAPE, scale)
 
     class_name = node.Class()
-    if class_name in ("Scene", "GeoScene", "Camera3"):
+    if class_name in ("Scene", "GeoScene", "Camera3", "Camera4"):
         return _createShape(constants.SCENE_3D_SHAPE)
-    elif class_name in ("CameraTrackerPointCloud", "ModelBuilder"):
+    if class_name in ("CameraTrackerPointCloud", "ModelBuilder"):
         return _createShape(constants.GEO_SHAPE, scale)
-    elif class_name in ("Viewer", "Switch"):
+    if class_name in ("Viewer", "Switch"):
         return _createShape(constants.VIEWER_SHAPE, scale)
-    elif class_name == "Read":
+    if class_name == "Read":
         return _createShape(constants.READ_SHAPE)
-    elif class_name == "Group":
+    if class_name == "Group":
         return _createShape(constants.GROUP_SHAPE, scale)
-    elif class_name == "Output":
+    if class_name == "Output":
         return _createShape(constants.OUTPUT_SHAPE, scale)
-    elif class_name == "Input":
+    if class_name == "Input":
         return _createShape(constants.INPUT_SHAPE, scale)
-    elif class_name == "Dot":
+    if class_name == "Dot":
         return _createShape(constants.DOT_SHAPE)
     return _createShape(constants.BASE_SHAPE, scale)
 
 
-def nukeColorToRgb(num: str) -> QtGui.QColor:
-    """Convert nuke 32 bit hex to 8 bit rgb."""
-    hex_value = int(num, 16)
-    red = (hex_value >> 24) & 0xFF
-    green = (hex_value >> 16) & 0xFF
-    blue = (hex_value >> 8) & 0xFF
-    return QtGui.QColor(red, green, blue)
+def nukeColorToRgb(num: object) -> QtGui.QColor:
+    """Convert Nuke 32-bit hex (e.g. 0x2f71ffff) to QColor safely."""
+    try:
+        hex_value = int(str(num), 16)
+        red = (hex_value >> 24) & 0xFF
+        green = (hex_value >> 16) & 0xFF
+        blue = (hex_value >> 8) & 0xFF
+        return QtGui.QColor(red, green, blue)
+    except (ValueError, TypeError):
+        return QtGui.QColor(130, 130, 130)
 
 
-class ConnectionLine(QtWidgets.QGraphicsLineItem):
-    """Class representing connection line."""
+def rgbToNukeColor(color: QtGui.QColor) -> str:
+    """Convert QColor to Nuke 32-bit hex string `0xrrggbbff`."""
+    val = (
+        (color.red() << 24)
+        | (color.green() << 16)
+        | (color.blue() << 8)
+        | 0xFF
+    )
+    return f"0x{val:08x}"
+
+
+def niceInputName(index: int, Class: str, total_inputs: int = 0) -> str:
+    """Return Nuke-accurate input label for an input slot index."""
+    if Class in ("Merge2", "MergeExpression", "ChannelMerge", "Copy"):
+        if index == 0:
+            return "B"
+        if index == 1:
+            return "A"
+        if index == 2:
+            return "mask"
+        return f"A{index - 1}"
+    if Class == "Keymix":
+        return ("B", "A", "mask")[index] if index < 3 else str(index)
+    if Class in ("Switch", "Dissolve", "Scene", "Viewer", "ContactSheet", "AppendClip", "Group"):
+        return str(index)
+    return str(index + 1)
+
+
+class PortItem(QtWidgets.QGraphicsEllipseItem):
+    """Interactive input/output port handle on a DagNode."""
+
+    RADIUS = 4.5
 
     def __init__(
         self,
+        parent_node: DagNode,
+        port_type: str,
+        index: int = 0,
+        is_add_port: bool = False,
+    ):
+        r = self.RADIUS
+        super().__init__(-r, -r, r * 2, r * 2, parent_node)
+        self.parent_node = parent_node
+        self.port_type = port_type  # "in" or "out"
+        self.index = index
+        self.is_add_port = is_add_port
+        self._hovered = False
+
+        self.setAcceptHoverEvents(True)
+        self.setZValue(2.0)
+        self.setCursor(QtCore.Qt.CrossCursor)
+        self._updateAppearance()
+
+    def _updateAppearance(self) -> None:
+        if self.is_add_port:
+            base = QtGui.QColor(110, 180, 110)
+            tip = "Drag wire here to add a new input slot"
+        elif self.port_type == "out":
+            base = QtGui.QColor(220, 190, 90)
+            tip = f"Output of {self.parent_node.nk_node.name()} (drag to connect)"
+        else:
+            label = niceInputName(self.index, self.parent_node.nk_node.Class())
+            base = QtGui.QColor(140, 175, 220)
+            tip = f"Input {self.index} ({label})"
+
+        self.setToolTip(tip)
+        if self._hovered:
+            self.setBrush(constants.SELECTED_COLOR)
+            self.setPen(QtGui.QPen(QtCore.Qt.white, 1.5))
+        else:
+            self.setBrush(base)
+            self.setPen(QtGui.QPen(QtCore.Qt.black, 1.0))
+
+    def hoverEnterEvent(self, event: QtWidgets.QGraphicsSceneHoverEvent) -> None:
+        self._hovered = True
+        self._updateAppearance()
+        super().hoverEnterEvent(event)
+
+    def hoverLeaveEvent(self, event: QtWidgets.QGraphicsSceneHoverEvent) -> None:
+        self._hovered = False
+        self._updateAppearance()
+        super().hoverLeaveEvent(event)
+
+    def sceneCenter(self) -> QtCore.QPointF:
+        return self.mapToScene(QtCore.QPointF(0.0, 0.0))
+
+    def paint(
+        self,
+        painter: QtGui.QPainter,
+        option: QtWidgets.QStyleOptionGraphicsItem,
+        widget: Optional[QtWidgets.QWidget] = None,
+    ) -> None:
+        super().paint(painter, option, widget)
+        if self.is_add_port:
+            painter.save()
+            painter.setPen(QtGui.QPen(QtCore.Qt.black, 1.2))
+            painter.drawLine(QtCore.QPointF(-2, 0), QtCore.QPointF(2, 0))
+            painter.drawLine(QtCore.QPointF(0, -2), QtCore.QPointF(0, 2))
+            painter.restore()
+
+
+class TempConnectionLine(QtWidgets.QGraphicsLineItem):
+    """Temporary dashed preview wire shown while dragging a new connection."""
+
+    def __init__(self, start_pos: QtCore.QPointF):
+        super().__init__(QtCore.QLineF(start_pos, start_pos))
+        self.setZValue(5.0)
+        self._valid = True
+        self.setValid(True)
+
+    def setValid(self, valid: bool) -> None:
+        self._valid = valid
+        color = QtGui.QColor(120, 220, 120) if valid else QtGui.QColor(235, 80, 80)
+        pen = QtGui.QPen(color, 2.5, QtCore.Qt.DashLine)
+        self.setPen(pen)
+
+    def updateEnd(self, end_pos: QtCore.QPointF) -> None:
+        line = self.line()
+        line.setP2(end_pos)
+        self.setLine(line)
+
+
+class ConnectionLine(QtWidgets.QGraphicsLineItem):
+    """Interactive selectable connection wire between source and target DagNodes."""
+
+    def __init__(
+        self,
+        input_index: int,
         input_name: str,
         source: DagNode,
         target: DagNode,
-        dash_line=False,
+        dash_line: bool = False,
     ):
+        super().__init__()
+        self.input_index = input_index
+        self.input_name = input_name
         self.source = source
         self.target = target
-        super().__init__()
-        self.input_name = input_name
         self._dash_line = dash_line
-        self.setZValue(0.8)
+        self._hovered = False
 
-        line = QtCore.QLineF(target.center(), source.center())
+        self.arrow_head = QtGui.QPolygonF()
+        self.text_pos = QtCore.QPointF()
+
+        self.setZValue(0.8)
+        self.setFlag(QtWidgets.QGraphicsItem.ItemIsSelectable, True)
+        self.setAcceptHoverEvents(True)
+
+        source.registerLine(self)
+        target.registerLine(self)
+        self.updateGeometry()
+
+    def detach(self) -> None:
+        self.source.unregisterLine(self)
+        self.target.unregisterLine(self)
+
+    def hoverEnterEvent(self, event: QtWidgets.QGraphicsSceneHoverEvent) -> None:
+        self._hovered = True
+        self.update()
+        super().hoverEnterEvent(event)
+
+    def hoverLeaveEvent(self, event: QtWidgets.QGraphicsSceneHoverEvent) -> None:
+        self._hovered = False
+        self.update()
+        super().hoverLeaveEvent(event)
+
+    def updateGeometry(self) -> None:
+        self.prepareGeometryChange()
+        src_center = self.source.center()
+        tgt_center = self.target.center()
+        line = QtCore.QLineF(tgt_center, src_center)
 
         polygon = self.mapFromItem(self.target, self.target._shape_cls.polygon)
-        edges = polygonToLines(polygon)
-        for edge in edges:
-            _type, point = edge.intersects(line)
-            if _type == QtCore.QLineF.BoundedIntersection:
-                line = QtCore.QLineF(point, self.source.center())
+        for edge in polygonToLines(polygon):
+            intersect_type, point = line_intersects(edge, line)
+            if intersect_type == QtCore.QLineF.BoundedIntersection:
+                line = QtCore.QLineF(point, src_center)
                 break
 
-        self.setLine(line)
-
-        a = math.acos(line.dx() / max(EDGE_LENGTH_MIN, line.length()))
+        length = max(EDGE_LENGTH_MIN, line.length())
+        cos_a = max(-1.0, min(1.0, line.dx() / length))
+        a = math.acos(cos_a)
         if line.dy() < 0:
             a = 2 * math.pi - a
 
@@ -178,7 +322,6 @@ class ConnectionLine(QtWidgets.QGraphicsLineItem):
             math.cos(a + ARROW_HEAD_ANGLE / 2) * arrow_size,
             math.sin(a + ARROW_HEAD_ANGLE / 2) * arrow_size,
         )
-
         arrow_p2 = line.p1() + QtCore.QPointF(
             math.cos(a - ARROW_HEAD_ANGLE / 2) * arrow_size,
             math.sin(a - ARROW_HEAD_ANGLE / 2) * arrow_size,
@@ -189,35 +332,42 @@ class ConnectionLine(QtWidgets.QGraphicsLineItem):
             math.sin(a) * arrow_size,
         )
 
-        self.arrow_head = QtGui.QPolygonF()
-        for p in [line.p1(), arrow_p1, arrow_p2]:
-            self.arrow_head.append(p)
+        self.arrow_head = QtGui.QPolygonF([line.p1(), arrow_p1, arrow_p2])
 
         line_with_offset = QtCore.QLineF(line.p2(), line.p1())
-        line_with_offset.setLength(line_with_offset.length() - ARROW_SIZE_CONNECTED)
-
+        if line_with_offset.length() > ARROW_SIZE_CONNECTED:
+            line_with_offset.setLength(line_with_offset.length() - ARROW_SIZE_CONNECTED)
         self.setLine(QtCore.QLineF(line_with_offset.p2(), line_with_offset.p1()))
+
+    def shape(self) -> QtGui.QPainterPath:
+        path = QtGui.QPainterPath()
+        path.moveTo(self.line().p1())
+        path.lineTo(self.line().p2())
+        stroker = QtGui.QPainterPathStroker()
+        stroker.setWidth(12.0)
+        return stroker.createStroke(path)
+
+    def boundingRect(self) -> QtCore.QRectF:
+        rect = super().boundingRect().united(self.arrow_head.boundingRect())
+        return rect.adjusted(-16, -16, 16, 16)
 
     def paint(
         self,
         painter: QtGui.QPainter,
         option: QtWidgets.QStyleOptionGraphicsItem,
-        widget: QtWidgets.QWidget = ...,
+        widget: Optional[QtWidgets.QWidget] = None,
     ) -> None:
-        """Paint connection line.
-
-        Args:
-            painter: Painter to use.
-            option: Painting options.
-            widget: Widget to paint.
-
-        """
         painter.save()
 
-        line_color = QtGui.QColor(0, 0, 0)
+        if self.isSelected():
+            line_color = constants.SELECTED_COLOR
+        elif self._hovered:
+            line_color = QtGui.QColor(220, 220, 220)
+        else:
+            line_color = QtGui.QColor(15, 15, 15)
 
         pen = QtGui.QPen(line_color)
-        pen.setWidth(3)
+        pen.setWidth(3 if not self.isSelected() else 4)
         if self._dash_line:
             pen.setStyle(QtCore.Qt.DashLine)
             pen.setDashPattern([2, 3])
@@ -231,14 +381,11 @@ class ConnectionLine(QtWidgets.QGraphicsLineItem):
         painter.fillPath(head_path, QtGui.QBrush(line_color))
 
         if self.target.nk_node.Class() != "Dot":
-            # Draw input name text.
             fm = QtGui.QFontMetricsF(painter.font())
-            input_text_rect = QtCore.QRectF(
-                0, 0, fm.horizontalAdvance(self.input_name), fm.height()
-            )
-            painter.setPen(QtGui.QColor(224, 187, 2))
-            painter.setPen(QtCore.Qt.white)
+            w = max(12.0, fm.horizontalAdvance(self.input_name) + 4.0)
+            input_text_rect = QtCore.QRectF(0.0, 0.0, w, fm.height())
             input_text_rect.moveCenter(self.text_pos)
+            painter.setPen(QtCore.Qt.white)
             painter.drawText(
                 input_text_rect,
                 QtCore.Qt.AlignVCenter | QtCore.Qt.AlignHCenter,
@@ -248,105 +395,209 @@ class ConnectionLine(QtWidgets.QGraphicsLineItem):
         painter.restore()
 
 
+class CloneLine(QtWidgets.QGraphicsLineItem):
+    """Orange line connecting a cloned node to its source node."""
+
+    def __init__(self, clone_node: DagNode, source_node: DagNode):
+        super().__init__()
+        self.clone_node = clone_node
+        self.source_node = source_node
+        self.setZValue(0.6)
+        self.setPen(QtGui.QPen(QtGui.QColor(211, 110, 75), 2))
+        clone_node.registerLine(self)
+        source_node.registerLine(self)
+        self.updateGeometry()
+
+    def detach(self) -> None:
+        self.clone_node.unregisterLine(self)
+        self.source_node.unregisterLine(self)
+
+    def updateGeometry(self) -> None:
+        self.setLine(QtCore.QLineF(self.clone_node.center(), self.source_node.center()))
+
+
 class StickyNoteNode(QtWidgets.QGraphicsRectItem):
     """Class representing sticky note."""
 
     def __init__(self, nk_node: Node):
         super().__init__()
         self.nk_node = nk_node
-        self.setPos(QtCore.QPoint(self.nk_node.xpos(), self.nk_node.ypos()))
+        self._drag_start_pos: Optional[QtCore.QPointF] = None
 
-        font = QtGui.QFont()
-        font.setPointSize(nk_node.knob("note_font_size", 14))
-        fm = QtGui.QFontMetrics(font)
-        text = nk_node.knob("label")
-        width = max([100] + [fm.horizontalAdvance(line) for line in text.split("\n")])
-
-        height = fm.height() * len(text.split("\n"))
-
-        self.setRect(QtCore.QRect(0, 0, width + 10, height))
+        self.setFlags(
+            QtWidgets.QGraphicsItem.ItemIsSelectable
+            | QtWidgets.QGraphicsItem.ItemIsMovable
+            | QtWidgets.QGraphicsItem.ItemSendsGeometryChanges
+        )
+        self.syncFromNode()
         self.setBrush(QtGui.QColor(204, 205, 118))
         self.setZValue(0.7)
+
+    def syncFromNode(self) -> None:
+        self.setPos(
+            QtCore.QPointF(
+                float(self.nk_node.xpos() or 0),
+                float(self.nk_node.ypos() or 0),
+            )
+        )
+        font = QtGui.QFont()
+        font.setPointSizeF(float(self.nk_node.knob("note_font_size", 14) or 14))
+        fm = QtGui.QFontMetrics(font)
+        text = str(self.nk_node.knob("label") or "")
+        lines = text.split("\n") if text else [""]
+        width = max([100] + [fm.horizontalAdvance(line) for line in lines])
+        height = max(28, fm.height() * len(lines))
+        self.setRect(QtCore.QRectF(0.0, 0.0, float(width + 12), float(height + 6)))
+
+    def center(self) -> QtCore.QPointF:
+        return self.pos() + self.rect().center()
+
+    def itemChange(self, change: QtWidgets.QGraphicsItem.GraphicsItemChange, value):
+        if change == QtWidgets.QGraphicsItem.ItemPositionHasChanged and self.scene():
+            pos = self.pos()
+            self.nk_node._knobs["xpos"] = int(round(pos.x()))
+            self.nk_node._knobs["ypos"] = int(round(pos.y()))
+        return super().itemChange(change, value)
+
+    def mousePressEvent(self, event: QtWidgets.QGraphicsSceneMouseEvent) -> None:
+        self._drag_start_pos = self.pos()
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event: QtWidgets.QGraphicsSceneMouseEvent) -> None:
+        super().mouseReleaseEvent(event)
+        scene = self.scene()
+        if isinstance(scene, NkScene) and self._drag_start_pos is not None:
+            scene.notifyItemsMoved(self._drag_start_pos)
+        self._drag_start_pos = None
 
     def paint(
         self,
         painter: QtGui.QPainter,
         option: QtWidgets.QStyleOptionGraphicsItem,
-        widget: Optional[QtWidgets.QWidget] = ...,
+        widget: Optional[QtWidgets.QWidget] = None,
     ) -> None:
-        """Paint nuke node.
-
-        Args:
-            painter: Painter to use.
-            option: Painting options.
-            widget: Widget to paint.
-
-        """
         super().paint(painter, option, widget)
         painter.save()
-
         font = QtGui.QFont()
-        font.setPointSize(self.nk_node.knob("note_font_size", 14))
+        font.setPointSizeF(float(self.nk_node.knob("note_font_size", 14) or 14))
         painter.setFont(font)
-        draw_rect = self.rect()
-        draw_rect.setLeft(draw_rect.left())
-        draw_rect.setTop(draw_rect.top())
-        draw_rect.setRight(draw_rect.right())
-
+        painter.setPen(QtCore.Qt.black)
         painter.drawText(
-            draw_rect,
-            QtCore.Qt.AlignLeft | QtCore.Qt.AlignTop | QtCore.Qt.AlignHCenter,
-            self.nk_node.knob("label"),
+            self.rect().adjusted(4, 2, -4, -2),
+            QtCore.Qt.AlignLeft | QtCore.Qt.AlignTop,
+            str(self.nk_node.knob("label") or ""),
         )
         painter.restore()
 
 
 class BackdropNode(QtWidgets.QGraphicsRectItem):
-    """Class represent backdrop node."""
+    """Class representing backdrop node with drag and corner resize support."""
+
+    _RESIZE_HANDLE = 14.0
 
     def __init__(self, nk_node: Node):
         super().__init__()
         self.nk_node = nk_node
-        self.setPos(QtCore.QPoint(self.nk_node.xpos(), self.nk_node.ypos()))
+        self._drag_start_pos: Optional[QtCore.QPointF] = None
+        self._resizing = False
+        self._resize_start_rect: Optional[QtCore.QRectF] = None
 
-        self.setRect(
-            QtCore.QRect(
-                0,
-                0,
-                self.nk_node.knob("bdwidth", 0),
-                self.nk_node.knob("bdheight", 0),
+        self.setFlags(
+            QtWidgets.QGraphicsItem.ItemIsSelectable
+            | QtWidgets.QGraphicsItem.ItemIsMovable
+            | QtWidgets.QGraphicsItem.ItemSendsGeometryChanges
+        )
+        self.syncFromNode()
+
+    def syncFromNode(self) -> None:
+        self.setPos(
+            QtCore.QPointF(
+                float(self.nk_node.xpos() or 0),
+                float(self.nk_node.ypos() or 0),
             )
         )
-        z_value = (self.nk_node.knob("z_order") or 0) / 1000
+        w = max(80.0, float(self.nk_node.knob("bdwidth", 200) or 200))
+        h = max(60.0, float(self.nk_node.knob("bdheight", 150) or 150))
+        self.setRect(QtCore.QRectF(0.0, 0.0, w, h))
+        z_value = float(self.nk_node.knob("z_order") or 0) / 1000.0
         self.setZValue(z_value)
-
         color_text = self.nk_node.knob("tile_color")
-
         self.setBrush(
             nukeColorToRgb(color_text) if color_text else QtGui.QColor(130, 130, 130)
         )
 
-    def center(self) -> QtCore.QPoint:
-        """Get center of node."""
+    def center(self) -> QtCore.QPointF:
         return self.pos() + self.rect().center()
+
+    def _inResizeZone(self, local_pos: QtCore.QPointF) -> bool:
+        r = self.rect()
+        return (
+            local_pos.x() >= r.right() - self._RESIZE_HANDLE
+            and local_pos.y() >= r.bottom() - self._RESIZE_HANDLE
+        )
+
+    def itemChange(self, change: QtWidgets.QGraphicsItem.GraphicsItemChange, value):
+        if change == QtWidgets.QGraphicsItem.ItemPositionHasChanged and self.scene():
+            pos = self.pos()
+            self.nk_node._knobs["xpos"] = int(round(pos.x()))
+            self.nk_node._knobs["ypos"] = int(round(pos.y()))
+        return super().itemChange(change, value)
+
+    def mousePressEvent(self, event: QtWidgets.QGraphicsSceneMouseEvent) -> None:
+        if (
+            event.button() == QtCore.Qt.LeftButton
+            and self._inResizeZone(event.pos())
+        ):
+            self._resizing = True
+            self._resize_start_rect = QtCore.QRectF(self.rect())
+            event.accept()
+            return
+        self._drag_start_pos = self.pos()
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QtWidgets.QGraphicsSceneMouseEvent) -> None:
+        if self._resizing and self._resize_start_rect is not None:
+            new_w = max(80.0, event.pos().x())
+            new_h = max(60.0, event.pos().y())
+            self.setRect(QtCore.QRectF(0.0, 0.0, new_w, new_h))
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: QtWidgets.QGraphicsSceneMouseEvent) -> None:
+        if self._resizing and self._resize_start_rect is not None:
+            self._resizing = False
+            scene = self.scene()
+            if isinstance(scene, NkScene):
+                scene.notifyBackdropResized(
+                    self.nk_node,
+                    (
+                        int(round(self._resize_start_rect.width())),
+                        int(round(self._resize_start_rect.height())),
+                    ),
+                    (
+                        int(round(self.rect().width())),
+                        int(round(self.rect().height())),
+                    ),
+                )
+            self._resize_start_rect = None
+            event.accept()
+            return
+
+        super().mouseReleaseEvent(event)
+        scene = self.scene()
+        if isinstance(scene, NkScene) and self._drag_start_pos is not None:
+            scene.notifyItemsMoved(self._drag_start_pos)
+        self._drag_start_pos = None
 
     def paint(
         self,
         painter: QtGui.QPainter,
         option: QtWidgets.QStyleOptionGraphicsItem,
-        widget: Optional[QtWidgets.QWidget] = ...,
+        widget: Optional[QtWidgets.QWidget] = None,
     ) -> None:
-        """Paint nuke node.
-
-        Args:
-            painter: Painter to use.
-            option: Painting options.
-            widget: Widget to paint.
-
-        """
         super().paint(painter, option, widget)
 
-        # Draw node name
         offset = 20
         name_rect = QtCore.QRectF(self.rect())
         name_rect.setTop(name_rect.top() + 3)
@@ -362,86 +613,133 @@ class BackdropNode(QtWidgets.QGraphicsRectItem):
             self.nk_node.nodeName(),
         )
 
-        # Draw corners
-
         top_left = self.rect().topLeft() + QtCore.QPointF(1, 1)
         top_right = self.rect().topRight() + QtCore.QPointF(-1, 1)
         bottom_right = self.rect().bottomRight() + QtCore.QPointF(-1, -1)
         bottom_left = self.rect().bottomLeft() + QtCore.QPointF(1, -1)
-        poyls = (
-            [
-                top_left,
-                top_left + QtCore.QPointF(offset, 0),
-                top_left + QtCore.QPointF(0, offset),
-            ],  # Top left
-            [
-                top_right,
-                top_right + QtCore.QPointF(0, offset),
-                top_right + QtCore.QPointF(-offset, 0),
-            ],  # Top right
-            [
-                bottom_right,
-                bottom_right + QtCore.QPointF(-offset, 0),
-                bottom_right + QtCore.QPointF(0, -offset),
-            ],  # Bottom right
-            [
-                bottom_left,
-                bottom_left + QtCore.QPointF(0, -offset),
-                bottom_left + QtCore.QPointF(offset, 0),
-            ],
+        polys = (
+            [top_left, top_left + QtCore.QPointF(offset, 0), top_left + QtCore.QPointF(0, offset)],
+            [top_right, top_right + QtCore.QPointF(0, offset), top_right + QtCore.QPointF(-offset, 0)],
+            [bottom_right, bottom_right + QtCore.QPointF(-offset, 0), bottom_right + QtCore.QPointF(0, -offset)],
+            [bottom_left, bottom_left + QtCore.QPointF(0, -offset), bottom_left + QtCore.QPointF(offset, 0)],
         )
         painter.save()
-        painter.setBrush(self.brush().color().lighter(130))
+        painter.setBrush(color.lighter(130))
         painter.setPen(QtCore.Qt.NoPen)
-        for points in poyls:
-            painter.drawPolygon(points)
+        for points in polys:
+            painter.drawPolygon(QtGui.QPolygonF(points))
         painter.restore()
 
         font = QtGui.QFont()
-        font.setPointSize(self.nk_node.knob("note_font_size", 14) * 0.5)
+        font.setPointSizeF(float(self.nk_node.knob("note_font_size", 14) or 14) * 0.5)
         painter.save()
         painter.setFont(font)
-
-        offset = 10
-        draw_rect = self.rect()
-        draw_rect.setLeft(draw_rect.left() + offset)
+        draw_rect = QtCore.QRectF(self.rect())
+        draw_rect.setLeft(draw_rect.left() + 10)
         draw_rect.setTop(name_rect.bottom())
-        draw_rect.setRight(draw_rect.right() - offset)
-
-        text_color = (
-            QtCore.Qt.white
-            if self.brush().color().lightness() < 80
-            else QtCore.Qt.black
-        )
+        draw_rect.setRight(draw_rect.right() - 10)
+        text_color = QtCore.Qt.white if color.lightness() < 80 else QtCore.Qt.black
         painter.setPen(text_color)
         painter.drawText(
             draw_rect,
             QtCore.Qt.AlignLeft | QtCore.Qt.AlignTop | QtCore.Qt.TextWordWrap,
-            self.nk_node.knob("label"),
+            str(self.nk_node.knob("label") or ""),
         )
         painter.restore()
 
 
 class DagNode(QtWidgets.QGraphicsItem):
-    """Class represent nuke nodes."""
+    """Interactive Nuke DAG node with movable drag, input/output ports, and live wire updates."""
 
     def __init__(self, nk_node: Node):
-        super(DagNode, self).__init__()
-        self._shape_cls = shapeFromClass(nk_node)
-
+        super().__init__()
         self.nk_node = nk_node
+        self._shape_cls = shapeFromClass(nk_node)
+        self._connected_lines: List[Union[ConnectionLine, CloneLine]] = []
+        self._drag_start_pos: Optional[QtCore.QPointF] = None
+
+        self.input_ports: List[PortItem] = []
+        self.output_port: Optional[PortItem] = None
+        self.add_port: Optional[PortItem] = None
+
         if nk_node.Class() not in ROOT_NODE_CLASSES:
-            self.setZValue(1)
-            self.setPos(QtCore.QPoint(self.nk_node.xpos(), self.nk_node.ypos()))
+            self.setZValue(1.0)
+            self.setFlags(
+                QtWidgets.QGraphicsItem.ItemIsSelectable
+                | QtWidgets.QGraphicsItem.ItemIsMovable
+                | QtWidgets.QGraphicsItem.ItemSendsGeometryChanges
+            )
+            self.syncFromNode()
 
-        self.setFlag(QtWidgets.QGraphicsItem.ItemIsSelectable)
+    def registerLine(self, line: Union[ConnectionLine, CloneLine]) -> None:
+        if line not in self._connected_lines:
+            self._connected_lines.append(line)
 
+    def unregisterLine(self, line: Union[ConnectionLine, CloneLine]) -> None:
+        if line in self._connected_lines:
+            self._connected_lines.remove(line)
+
+    def syncFromNode(self) -> None:
+        if self.nk_node.Class() not in ROOT_NODE_CLASSES:
+            self.setPos(
+                QtCore.QPointF(
+                    float(self.nk_node.xpos() or 0),
+                    float(self.nk_node.ypos() or 0),
+                )
+            )
         hex_color = self.nk_node.knob("tile_color")
         self.node_color = (
             nukeColorToRgb(hex_color)
             if hex_color
             else defaultNodeColor(self.nk_node.Class())
         )
+        self.rebuildPorts()
+        self.update()
+
+    def rebuildPorts(self) -> None:
+        """Create/position interactive input and output ports along node edges."""
+        for p in self.input_ports:
+            if p.scene():
+                p.scene().removeItem(p)
+            p.setParentItem(None)
+        self.input_ports.clear()
+
+        if self.output_port is not None:
+            if self.output_port.scene():
+                self.output_port.scene().removeItem(self.output_port)
+            self.output_port.setParentItem(None)
+            self.output_port = None
+
+        if self.add_port is not None:
+            if self.add_port.scene():
+                self.add_port.scene().removeItem(self.add_port)
+            self.add_port.setParentItem(None)
+            self.add_port = None
+
+        if self.nk_node.Class() in ROOT_NODE_CLASSES:
+            return
+
+        rect = self._shape_cls.polygon.boundingRect()
+        slot_count = self.nk_node.inputCount()
+        supports_extra = self.nk_node.Class() in MULTI_INPUT_CLASSES
+        total_top = slot_count + (1 if supports_extra else 0)
+
+        if total_top > 0:
+            for idx in range(slot_count):
+                port = PortItem(self, "in", index=idx)
+                frac = (idx + 1) / (total_top + 1)
+                port.setPos(rect.left() + rect.width() * frac, rect.top())
+                self.input_ports.append(port)
+            if supports_extra:
+                add_p = PortItem(self, "in", index=slot_count, is_add_port=True)
+                frac = (slot_count + 1) / (total_top + 1)
+                add_p.setPos(rect.left() + rect.width() * frac, rect.top())
+                self.add_port = add_p
+
+        if self.nk_node.Class() != "Output":
+            out_p = PortItem(self, "out", index=0)
+            out_p.setPos(rect.center().x(), rect.bottom())
+            self.output_port = out_p
 
     def nodeText(self) -> str:
         return self.nk_node.name()
@@ -450,39 +748,48 @@ class DagNode(QtWidgets.QGraphicsItem):
         return [self.pos() + point for point in self._shape_cls.polygon]
 
     def boundingRect(self) -> QtCore.QRectF:
-        """Get bounding rect of node."""
         font = QtGui.QFont()
         fm = QtGui.QFontMetrics(font)
         width = fm.horizontalAdvance(self.nodeText())
         rect = self._shape_cls.polygon.boundingRect()
         if width > rect.width():
-            delta = width - rect.width()
-            rect.setLeft(rect.left() - delta // 2)
-            rect.setRight(rect.right() + delta // 2)
-        return rect
+            delta = (width - rect.width()) / 2.0
+            rect.setLeft(rect.left() - delta)
+            rect.setRight(rect.right() + delta)
+        return rect.adjusted(-6, -6, 6, 6)
 
     def shape(self) -> QtGui.QPainterPath:
-        """Get outline of node."""
         return self._shape_cls.outline
 
-    def center(self) -> QtCore.QPoint:
-        """Get center of node."""
+    def center(self) -> QtCore.QPointF:
         return self.pos() + self._shape_cls.polygon.boundingRect().center()
+
+    def itemChange(self, change: QtWidgets.QGraphicsItem.GraphicsItemChange, value):
+        if change == QtWidgets.QGraphicsItem.ItemPositionHasChanged and self.scene():
+            pos = self.pos()
+            self.nk_node._knobs["xpos"] = int(round(pos.x()))
+            self.nk_node._knobs["ypos"] = int(round(pos.y()))
+            for line in list(self._connected_lines):
+                line.updateGeometry()
+        return super().itemChange(change, value)
+
+    def mousePressEvent(self, event: QtWidgets.QGraphicsSceneMouseEvent) -> None:
+        self._drag_start_pos = self.pos()
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event: QtWidgets.QGraphicsSceneMouseEvent) -> None:
+        super().mouseReleaseEvent(event)
+        scene = self.scene()
+        if isinstance(scene, NkScene) and self._drag_start_pos is not None:
+            scene.notifyItemsMoved(self._drag_start_pos)
+        self._drag_start_pos = None
 
     def paint(
         self,
         painter: QtGui.QPainter,
         option: QtWidgets.QStyleOptionGraphicsItem,
-        widget: Optional[QtWidgets.QWidget] = ...,
+        widget: Optional[QtWidgets.QWidget] = None,
     ) -> None:
-        """Paint nuke node.
-
-        Args:
-            painter: Painter to use.
-            option: Painting options.
-            widget: Widget to paint.
-
-        """
         painter.save()
         painter.setPen(QtGui.QPen(QtCore.Qt.black, 1))
 
@@ -505,17 +812,16 @@ class DagNode(QtWidgets.QGraphicsItem):
 
         if self.nk_node.disable():
             painter.save()
-            painter.setPen(QtGui.QPen(QtCore.Qt.black, 3))
+            painter.setPen(QtGui.QPen(QtGui.QColor(220, 40, 40), 3))
             rect = self._shape_cls.polygon.boundingRect()
-
-            lines = [
-                QtCore.QLineF(rect.topLeft(), rect.bottomRight()),
-                QtCore.QLineF(rect.topRight(), rect.bottomLeft()),
-            ]
-            painter.drawLines(lines)
+            painter.drawLines(
+                [
+                    QtCore.QLineF(rect.topLeft(), rect.bottomRight()),
+                    QtCore.QLineF(rect.topRight(), rect.bottomLeft()),
+                ]
+            )
             painter.restore()
 
-        # Draw clone icon
         if self.nk_node.isClone():
             top_left = self._shape_cls.polygon.boundingRect().topLeft()
             text_rect = QtCore.QRectF(top_left, top_left + QtCore.QPointF(10, 10))
@@ -532,15 +838,14 @@ class DagNode(QtWidgets.QGraphicsItem):
             )
             painter.restore()
 
-        text_rect = QtCore.QRectF(self.boundingRect())
-        text_rect.setTop(text_rect.top() + 2)
         if self.nk_node.Class() != "Dot":
+            text_rect = QtCore.QRectF(self._shape_cls.polygon.boundingRect())
+            text_rect.setTop(text_rect.top() + 2)
             vlayout = (
                 QtCore.Qt.AlignBottom
                 if self.nk_node.Class() == "Read"
                 else QtCore.Qt.AlignVCenter
             )
-
             text_color = (
                 QtCore.Qt.white
                 if self.node_color.lightness() < 100
@@ -548,52 +853,37 @@ class DagNode(QtWidgets.QGraphicsItem):
             )
             painter.setPen(text_color)
             font = QtGui.QFont()
-            font.setPointSize(self.nk_node.knob("note_font_size", 10) * 0.5)
-
+            font.setPointSizeF(
+                max(5.0, float(self.nk_node.knob("note_font_size", 10) or 10) * 0.5)
+            )
+            painter.setFont(font)
             painter.drawText(
                 text_rect,
-                self.nodeText(),
                 QtCore.Qt.AlignHCenter | vlayout,
+                self.nodeText(),
             )
         painter.restore()
 
 
 class GroupNode(DagNode):
-    """Class represent group node.
-
-    A group node stores a ``QGraphicsScene`` with its children.
-    Any node with children will be created as a ``GroupNode``
-
-    """
+    """Group/Root node holding a child NkScene."""
 
     def __init__(self, nk_node: Node, scene_map: Dict[str, DagNode]):
-        super(GroupNode, self).__init__(nk_node)
+        super().__init__(nk_node)
         scene_map[nk_node.path()] = self
         self._scene = NkScene(nk_node, scene_map, self)
-        self._viewport_rect = None
+        self._viewport_rect: Optional[QtCore.QRectF] = None
 
-    def viewportRect(self) -> Union[QtCore.QRectF, None]:
-        """Returns the viewport rect from the node (The scene area that was last viewed to restore
-        the view where the user left it).
-
-        """
+    def viewportRect(self) -> Optional[QtCore.QRectF]:
         return self._viewport_rect
 
-    def setViewportRect(self, rect: QtCore.QRect) -> None:
-        """Set the viewport rect on the node (the visible rectangle of the graphics-view).
-
-        Args:
-            rect: Rect to store.
-
-        """
+    def setViewportRect(self, rect: QtCore.QRectF) -> None:
         self._viewport_rect = rect
 
-    def getScene(self) -> QtWidgets.QGraphicsScene:
-        """Get scene from node."""
+    def getScene(self) -> NkScene:
         return self._scene
 
     def name(self) -> str:
-        """Get node name."""
         return self.nk_node.nodeName()
 
 
@@ -601,109 +891,148 @@ GuiNode = Union[DagNode, BackdropNode, StickyNoteNode]
 
 
 def getNodeClass(node: Node) -> Type[GuiNode]:
-    """Get gui node class from node.
-
-    Args:
-        node: Node to get gui class from.
-
-    Returns:
-        Gui node (node graph) from node.
-
-    """
-    if node.children() or node.Class() == "Group":
+    if node.children() or node.Class() in ("Group", "Gizmo", "VariableGroup", "LiveGroup"):
         return GroupNode
     return {
-        "Group": GroupNode,
         "StickyNote": StickyNoteNode,
         "BackdropNode": BackdropNode,
     }.get(node.Class(), DagNode)
 
 
-def niceInputName(index: int, Class: str) -> str:
-    """Get nice input name from input index and class name.
-
-    Args:
-        index: Input index to get nice name from.
-        Class: Class name of node to get input name from.
-
-    Returns:
-        Nice input name.
-
-    """
-    if Class.startswith("Merge"):
-        return (["A", "B", "Mask"] + [f"A+{i}" for i in range(1, index + 1)])[index]
-
-    return str(index + 1)  # Users want the index to start from 1.
-
-
 class NkScene(QtWidgets.QGraphicsScene):
-    """Scene that performs automatic layout on any node with missing position values."""
+    """Interactive QGraphicsScene for a Nuke container (Root or Group)."""
+
+    nodesMoved = QtCore.Signal(object)  # List[Tuple[Node, Tuple[int, int], Tuple[int, int]]]
+    backdropResized = QtCore.Signal(object, object, object)  # node, old_size, new_size
 
     def __init__(self, root: Node, scene_map: Dict[str, DagNode], parent: GroupNode):
         super().__init__()
         self._group_node = parent
-        node_map = {}
+        self._scene_map = scene_map
+        self._node_map: Dict[Node, GuiNode] = {}
+        self._lines: List[Union[ConnectionLine, CloneLine]] = []
+        self._pre_drag_positions: Dict[Node, Tuple[int, int]] = {}
+
         self._autoLayout(list(root.children()))
 
         for node in root.children():
-            class_ = getNodeClass(node)
-            args = (
-                (node, scene_map)
-                if node.children() or node.Class() == "Group"
-                else (node,)
-            )
-            dag_node = class_(*args)
+            self.addGuiNode(node, rebuild_wires=False)
 
-            node_map[node.path()] = dag_node
-            scene_map[node.path()] = dag_node
-            self.addItem(dag_node)
-
-        for gui_node in node_map.values():
-            for i, node in enumerate(gui_node.nk_node.inputs()):
-                out_node = node_map[node.path()]
-                line = ConnectionLine(
-                    niceInputName(i, gui_node.nk_node.Class()),
-                    out_node,
-                    gui_node,
-                    gui_node.nk_node.Class() == "Viewer",
-                )
-                self.addItem(line)
-
-            # Add clone line.
-            clone_source_nk = gui_node.nk_node._source_node
-            if clone_source_nk and node_map[clone_source_nk.path()]:
-                source = node_map[clone_source_nk.path()]
-
-                line = QtWidgets.QGraphicsLineItem(
-                    QtCore.QLineF(gui_node.center(), source.center())
-                )
-                pen = QtGui.QPen(QtGui.QColor(211, 110, 75), 2)
-                line.setPen(pen)
-                self.addItem(line)
+        self.rebuildConnections()
 
     def groupNode(self) -> GroupNode:
-        """Get the group node (the parent node of all nodes in the graphics scene).
-
-        Returns:
-            Parent node (GUI node) of all nodes in graphics scene.
-
-        """
         return self._group_node
+
+    def guiNodeFor(self, nk_node: Node) -> Optional[GuiNode]:
+        return self._node_map.get(nk_node)
+
+    def addGuiNode(self, nk_node: Node, rebuild_wires: bool = True) -> GuiNode:
+        cls = getNodeClass(nk_node)
+        if issubclass(cls, GroupNode):
+            gui_node: GuiNode = cls(nk_node, self._scene_map)
+        else:
+            gui_node = cls(nk_node)
+
+        self._node_map[nk_node] = gui_node
+        self._scene_map[nk_node.path()] = gui_node
+        self.addItem(gui_node)
+        if rebuild_wires:
+            self.rebuildConnections()
+        return gui_node
+
+    def removeGuiNode(self, nk_node: Node, rebuild_wires: bool = True) -> None:
+        gui_node = self._node_map.pop(nk_node, None)
+        if gui_node is None:
+            return
+        self._scene_map.pop(nk_node.path(), None)
+        if gui_node.scene() is self:
+            self.removeItem(gui_node)
+        if rebuild_wires:
+            self.rebuildConnections()
+
+    def refreshSceneMapKeys(self) -> None:
+        for nk_node, gui_node in self._node_map.items():
+            self._scene_map[nk_node.path()] = gui_node
+
+    def updateNodeVisual(self, nk_node: Node) -> None:
+        gui_node = self._node_map.get(nk_node)
+        if gui_node is not None:
+            gui_node.syncFromNode()
+            if isinstance(gui_node, DagNode):
+                for line in list(gui_node._connected_lines):
+                    line.updateGeometry()
+
+    def rebuildConnections(self) -> None:
+        """Clear and rebuild all ConnectionLine and CloneLine items from the model."""
+        for line in self._lines:
+            line.detach()
+            if line.scene() is self:
+                self.removeItem(line)
+        self._lines.clear()
+
+        for nk_node, gui_node in self._node_map.items():
+            if not isinstance(gui_node, DagNode):
+                continue
+            gui_node.rebuildPorts()
+            slots = nk_node.inputSlots()
+            for i, src_nk in enumerate(slots):
+                if src_nk is None:
+                    continue
+                src_gui = self._node_map.get(src_nk)
+                if not isinstance(src_gui, DagNode):
+                    continue
+                line = ConnectionLine(
+                    i,
+                    niceInputName(i, nk_node.Class(), len(slots)),
+                    src_gui,
+                    gui_node,
+                    nk_node.Class() == "Viewer",
+                )
+                self.addItem(line)
+                self._lines.append(line)
+
+            clone_source_nk = nk_node._source_node
+            if clone_source_nk and clone_source_nk in self._node_map:
+                src_gui = self._node_map[clone_source_nk]
+                if isinstance(src_gui, DagNode):
+                    cline = CloneLine(gui_node, src_gui)
+                    self.addItem(cline)
+                    self._lines.append(cline)
+
+    def captureDragStartPositions(self) -> None:
+        self._pre_drag_positions = {
+            nk_node: (nk_node.xpos() or 0, nk_node.ypos() or 0)
+            for nk_node in self._node_map
+        }
+
+    def notifyItemsMoved(self, _primary_start: QtCore.QPointF) -> None:
+        if not self._pre_drag_positions:
+            return
+        moves: List[Tuple[Node, Tuple[int, int], Tuple[int, int]]] = []
+        for nk_node, old_pos in self._pre_drag_positions.items():
+            new_pos = (nk_node.xpos() or 0, nk_node.ypos() or 0)
+            if new_pos != old_pos:
+                moves.append((nk_node, old_pos, new_pos))
+        self._pre_drag_positions.clear()
+        if moves:
+            self.nodesMoved.emit(moves)
+
+    def notifyBackdropResized(
+        self,
+        nk_node: Node,
+        old_size: Tuple[int, int],
+        new_size: Tuple[int, int],
+    ) -> None:
+        if old_size != new_size:
+            self.backdropResized.emit(nk_node, old_size, new_size)
+
+    def mousePressEvent(self, event: QtWidgets.QGraphicsSceneMouseEvent) -> None:
+        self.captureDragStartPositions()
+        super().mousePressEvent(event)
 
     @staticmethod
     def _assingLevels(G: nx.DiGraph) -> Dict[int, List[Node]]:
-        """Assign levels to nodes in the graph based on their positions
-        and group them.
-
-        Args:
-            G: Graph to process.
-
-        Returns:
-            Dict where key is level and values are nodes on that level.
-
-        """
-        levels = {}
-        # Assign levels to each node
+        levels: Dict[Node, int] = {}
         for node in nx.topological_sort(G):
             if node in levels:
                 continue
@@ -713,33 +1042,24 @@ class NkScene(QtWidgets.QGraphicsScene):
             while not stack.empty():
                 current = stack.pop()
                 levels.setdefault(current, level)
-
                 for successor in G.successors(current):
                     if successor not in levels:
                         stack.push(successor)
                         levels[successor] = levels[current] + 1
 
-        # Group nodes by levels.
-        level_nodes = {}
-        for node, level in levels.items():
-            if level not in level_nodes:
-                level_nodes[level] = []
-            level_nodes[level].append(node)
+        level_nodes: Dict[int, List[Node]] = {}
+        for node, lvl in levels.items():
+            level_nodes.setdefault(lvl, []).append(node)
         return level_nodes
 
     def _autoLayout(self, nodes: List[Node]) -> None:
-        """Auto layout any node with missing position.
-
-        Args:
-            nodes: All nodes in scene.
-
-        """
-        # Build DAG.
         G = nx.DiGraph()
+        node_set = set(nodes)
         for node in nodes:
             G.add_node(node)
             for output in node._outputs:
-                G.add_edge(node, output)
+                if output in node_set:
+                    G.add_edge(node, output)
 
         top_nodes = self._findUpstreamNodesToLayoutFrom(G)
         start_x = (
@@ -750,10 +1070,7 @@ class NkScene(QtWidgets.QGraphicsScene):
         )
 
         level_nodes = self._assingLevels(G)
-
-        # Align nodes in straight horizontal lines based on levels
-        for level, nodes_in_level in level_nodes.items():
-            # Sort nodes by their x positions if they exist
+        for _, nodes_in_level in level_nodes.items():
             sorted_nodes = sorted(
                 nodes_in_level,
                 key=lambda n: (n.xpos() if n.xpos() is not None else float("inf")),
@@ -762,56 +1079,37 @@ class NkScene(QtWidgets.QGraphicsScene):
                 shapeFromClass(node).polygon.boundingRect() for node in sorted_nodes
             ]
             height = max(nodes_geo, key=lambda rect: rect.height()).height()
-
-            h_space = 5
-            v_space = 5
+            h_space = 10
+            v_space = 15
             x = start_x + h_space
             for i, node in enumerate(sorted_nodes):
                 if node.xpos() is None or node.ypos() is None:
-                    node.setXpos(x)
-                    node.setYpos(start_y)
+                    node.setXpos(int(round(x)))
+                    node.setYpos(int(round(start_y)))
                 x += nodes_geo[i].width() + h_space
             start_y += height + v_space
 
     @staticmethod
     def _findUpstreamNodesToLayoutFrom(G: nx.DiGraph) -> List[Node]:
-        """Find nodes with output to nodes with no position.
-
-        Args:
-            G: GAG to process.
-
-        Returns:
-            Nodes to start layout from.
-
-        """
-        # Find nodes without positions
         nodes_without_position = [
             node for node in G if node.xpos() is None or node.ypos() is None
         ]
-
-        top_nodes = []
-
+        top_nodes: List[Node] = []
         for node in nodes_without_position:
-            # Traverse up to find the top-most node
             top_node = None
             visited = set()
             stack = Stack[Node]()
             stack.push(node)
-
-            while stack:
+            while not stack.empty():
                 current = stack.pop()
                 if current in visited:
                     continue
                 visited.add(current)
-
-                if not any(current.inputs()):  # Node with no inputs is a top node
+                if not any(current.inputs()):
                     top_node = current
                     break
-                else:
-                    for n in filter(None, current.inputs()):
-                        stack.push(n)
-
+                for n in filter(None, current.inputs()):
+                    stack.push(n)
             if top_node and top_node.xpos() is not None and top_node.ypos() is not None:
                 top_nodes.append(top_node)
-
         return top_nodes

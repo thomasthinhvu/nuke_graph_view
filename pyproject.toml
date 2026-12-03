@@ -1,0 +1,55 @@
+[build-system]
+requires = ["setuptools>=64", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nuke-graph-view"
+version = "1.0.1"
+description = "Cross-platform standalone Nuke (.nk) node graph viewer and editor for Windows, macOS, and Linux."
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.9"
+authors = [
+    { name = "Max Wiklund" },
+    { name = "thomasthinhvu", email = "nikashi0511@gmail.com" },
+]
+keywords = ["nuke", "nk", "vfx", "node-graph", "pyside6", "compositing"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: Apache Software License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Artistic Software",
+]
+dependencies = [
+    "networkx>=2.8",
+    "PySide6>=6.4",
+]
+
+[project.urls]
+Homepage = "https://github.com/thomasthinhvu/nuke_graph_view"
+Repository = "https://github.com/thomasthinhvu/nuke_graph_view"
+Issues = "https://github.com/thomasthinhvu/nuke_graph_view/issues"
+
+[project.scripts]
+nkview = "nkview.app:run"
+
+[tool.setuptools.packages.find]
+where = ["nk_parser", "nkview"]
+
+[tool.setuptools.package-dir]
+nuke_parser = "nk_parser/nuke_parser"
+nkview = "nkview/nkview"
+
+[tool.setuptools.package-data]
+nkview = ["icons/*.png", "icons/nuke_types/*.png"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["nk_parser", "nkview"]

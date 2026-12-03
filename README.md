@@ -1,57 +1,110 @@
+# Nuke Graph View (`nkview` & `nk_parser`)
+
+**English** | [Tiếng Việt](README.vi.md)
+
 ![nuke_parser](docs/resources/logo.png?raw=true "nuke_parser")
 
-[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
+[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
+[![Python](https://img.shields.io/badge/Python-3.9%2B-blue.svg)](https://www.python.org/)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](#installation)
 
+A **cross-platform (Windows, macOS, Linux)** standalone Nuke (`.nk` / `.gizmo`) node graph **viewer and editor** built with Python and Qt (`PySide6` / `PySide2` / `PyQt6` / `PyQt5`).
 
-The nuke_parser consists of two projects
-* [parser](docs/parser.md) Nuke script (.nk) ascii parser to generate scene description.
-* [nkview](docs/nkview.md) Standalone nuke node graph app to view nuke scripts.
+Designed especially for VFX artists and TDs when a `.nk` script crashes Nuke on open: inspect the node tree, disable or delete problematic nodes, rewire pipes, edit knobs/raw `.nk` blocks, and save a clean, valid `.nk` script without losing untouched data.
 
-### License
+---
 
-nuke_parser is released under the [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0), which is
-a free, open-source, and detailed software license developed and maintained by the Apache Software Foundation.
+## Key Features
 
-Contents
-========
+- **Lossless Round-Trip `.nk` Parser & Serializer**: Preserves script preambles (`define_window_layout_xml`, `add_layer`), multi-line `Roto` curves, long binary blobs, and repeated `addUserKnob` entries while regenerating clean Tcl stack wiring (`push 0`, `set N... [stack 0]`, `push $N...`, `clone`, `end_group`).
+- **Arbitrary Node & Wire Editing**:
+  - **Add nodes**: Press `Tab` for Nuke-style searchable node creator, `.` for `Dot`, or right-click to add `BackdropNode`, `StickyNote`, or any custom/gizmo class.
+  - **Move & Resize**: Drag any node (wires update live); drag the bottom-right corner of `BackdropNode` to resize.
+  - **Wire freely**: Drag from Output port to Input port (or vice versa), drag wire heads to rewire or drop on empty canvas to disconnect, press `Y` to connect selected nodes, `Shift+Y` to disconnect, or right-click a wire to `Insert Dot on Wire`.
+  - **Delete & Bypass**: `Delete` / `Backspace` deletes with Nuke-style pipe bridging; `Shift+Delete` deletes without bridging; `D` toggles `disable`.
+  - **Copy / Paste / Duplicate**: `Ctrl/Cmd+C`, `Ctrl/Cmd+V`, `Ctrl/Cmd+D` preserving internal wiring.
+- **Properties & Raw NK Inspector**: Edit node names, `disable`, `tile_color`, positions, `label`, input slot assignments, arbitrary knobs, or raw `.nk` text.
+- **Full Undo / Redo & Safe Saving**: `QUndoStack` (`Ctrl/Cmd+Z`, `Ctrl/Cmd+Shift+Z`), dirty-state warnings, atomic file writes, and optional `.nk.bak` backup.
+- **3-OS Cross-Platform Support**: Runs natively on **Windows**, **macOS** (trackpad zoom + `Space`/`Alt+Left-Drag` pan + `Cmd` shortcuts), and **Linux**.
 
-- [Installing nuke_parser](#installing-nuke_parser)
-  * [Requirements](#requirements)
-  * [Install](#install)
+---
 
+## Installation
 
-Installing nuke_parser
-======================
+### Requirements
 
-Requirements
-------------
+- Python **3.9+**
+- `PySide6` (recommended) or `PySide2` / `PyQt6` / `PyQt5`
+- `networkx`
 
-**nkview** requires [Python 3](https://www.python.org/), [PySide6](https://pypi.org/project/PySide6/) or [PySide2](https://pypi.org/project/PySide2/),
-[networkx](https://pypi.org/project/networkx/), [pyside_setup_macro](https://github.com/maxWiklund/PysideSetupMacro) and 
-[setuptools](https://github.com/pypa/setuptools)
+### Quick Start (Windows / macOS / Linux)
 
-### Install
 ```shell
-git clone https://github.com/maxWiklund/nuke_parser.git
-cd nuke_parser
-
-# Install nk_parser
-cd nk_parser
-pip install .
-# or 
-python setup.py install
-
-# install nkview
-cd nkview
-pip install -r requirements.txt
-pip install .
-# or 
-python setup.py install
+git clone https://github.com/thomasthinhvu/nuke_graph_view.git
+cd nuke_graph_view
+pip install PySide6 networkx
 ```
 
+Run directly without installing:
 
-## Demo
-![](demo.gif)
+```shell
+python run.py
+# Or open a specific .nk file:
+python run.py test_scenes/nested_group.nk
+```
 
-### Note: 
-Zoom in / out bug found on macOS [QTBUG-73033](https://bugreports.qt.io/browse/QTBUG-73033)
+Or install via `pip`:
+
+```shell
+pip install .
+nkview -o test_scenes/nested_group.nk
+```
+
+---
+
+## Keyboard Shortcuts
+
+| Action | Shortcut (Win / Linux) | Shortcut (macOS) |
+|---|---|---|
+| Add Node | `Tab` | `Tab` |
+| Add Dot | `.` | `.` |
+| Toggle Disable | `D` | `D` |
+| Connect Selected | `Y` | `Y` |
+| Disconnect Inputs | `Shift+Y` | `Shift+Y` |
+| Delete (Bridge Pipe) | `Del` / `Backspace` | `Delete` / `Backspace` |
+| Delete (Disconnect) | `Shift+Del` | `Shift+Delete` |
+| Frame Selected / All | `F` | `F` |
+| Pan Canvas | `Middle-Drag` / `Space+Drag` / `Alt+Drag` | `Middle-Drag` / `Space+Drag` / `Option+Drag` |
+| Zoom | Mouse Wheel / `Ctrl+=` / `Ctrl+-` | Trackpad Pinch/Scroll / `Cmd+=` / `Cmd+-` |
+| Undo / Redo | `Ctrl+Z` / `Ctrl+Shift+Z` | `Cmd+Z` / `Cmd+Shift+Z` |
+| Copy / Paste / Duplicate | `Ctrl+C` / `Ctrl+V` / `Ctrl+D` | `Cmd+C` / `Cmd+V` / `Cmd+D` |
+| Save / Save As | `Ctrl+S` / `Ctrl+Shift+S` | `Cmd+S` / `Cmd+Shift+S` |
+
+---
+
+## Documentation
+
+- [NkView User Guide](docs/nkview.md)
+- [nk_parser API Guide](docs/parser.md)
+
+## Running Tests
+
+```shell
+python -m pytest -v tests/
+```
+
+---
+
+## Changelog
+
+## My Modification update
+
+- [26-12-03]
+  - **Version 1.01:** Upgraded `nuke_graph_view` into a full cross-platform (Windows, macOS, Linux) `.nk` node graph editor with lossless round-trip parser & topological stack serializer, arbitrary node/wire editing, `Tab` node creator, Properties & Raw NK inspector, Undo/Redo, atomic `.nk` saving with `.bak` backup, 3-OS CI, and automated test suite.
+
+---
+
+## License
+
+This project is released under the [Apache License 2.0](LICENSE).
+Original project by Max Wiklund (`maxWiklund/nuke_parser`); extended and maintained by `thomasthinhvu`.
