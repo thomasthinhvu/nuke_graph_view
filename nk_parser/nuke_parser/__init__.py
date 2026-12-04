@@ -24,7 +24,7 @@ from nuke_parser.parser import (
 )
 from nuke_parser.serializer import saveNk, serializeNk
 
-__version__ = "1.0.1"
+__version__ = "1.10"
 
 __all__ = [
     "Node",

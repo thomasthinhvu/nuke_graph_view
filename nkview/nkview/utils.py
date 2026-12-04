@@ -19,6 +19,8 @@ import json
 import logging
 import os
 import platform
+import sys
+from pathlib import Path
 from typing import Any, Callable, Dict, List
 
 from nkview.qt import QtCore, QtWidgets
@@ -26,10 +28,36 @@ from nkview.qt import QtCore, QtWidgets
 LOG = logging.getLogger(__name__)
 
 _MAX_COUNT = 20
+_FORCE_PORTABLE: bool = False
+
+
+def getAppRoot() -> str:
+    """Return the directory containing the running executable or launcher."""
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return str(Path(__file__).resolve().parents[2])
+
+
+def setPortableMode(enabled: bool) -> None:
+    """Explicitly enable or disable portable config storage."""
+    global _FORCE_PORTABLE
+    _FORCE_PORTABLE = bool(enabled)
+
+
+def isPortableMode() -> bool:
+    """Return True when running in portable mode (local config next to app)."""
+    if _FORCE_PORTABLE or os.getenv("NKVIEW_PORTABLE") == "1":
+        return True
+    app_root = getAppRoot()
+    return os.path.exists(os.path.join(app_root, ".portable")) or os.path.isdir(
+        os.path.join(app_root, "portable_data")
+    )
 
 
 def getConfigDir() -> str:
-    """Return cross-platform per-user configuration directory for nkview."""
+    """Return cross-platform per-user or portable configuration directory for nkview."""
+    if isPortableMode():
+        return os.path.join(getAppRoot(), "portable_data")
     system = platform.system()
     if system == "Windows":
         base = os.getenv("APPDATA") or os.path.join(

@@ -62,6 +62,29 @@ nkview -o test_scenes/nested_group.nk
 
 ---
 
+### Phiên bản Portable (Windows / macOS / Linux)
+
+Chạy **NkView** trực tiếp từ USB hoặc thư mục mạng studio mà không ghi cấu hình vào hệ thống:
+
+1. **Gói Portable đa nền tảng** (`NkView-Portable-AllOS.zip`):
+   ```shell
+   python scripts/build_portable.py --out dist
+   ```
+   Giải nén `NkView-Portable-AllOS.zip` và nhấp đúp file khởi chạy tương ứng với hệ điều hành:
+   - **Windows**: `NkView.bat`
+   - **macOS**: `NkView.command`
+   - **Linux**: `NkView.sh`
+   Cấu hình được lưu cục bộ trong `./portable_data/settings.json` (tự kích hoạt qua file `.portable` hoặc cờ `--portable`).
+
+2. **Bản Binary độc lập (Không cần cài Python)**:
+   ```shell
+   pip install pyinstaller
+   python scripts/build_binary.py --out dist --archive
+   ```
+   GitHub Actions ([`.github/workflows/release.yml`](.github/workflows/release.yml)) tự động build các gói portable độc lập cho **Windows**, **macOS** và **Linux** khi tạo tag phiên bản (`v*`).
+
+---
+
 ## Phím tắt
 
 | Thao tác | Win / Linux | macOS |
@@ -99,6 +122,8 @@ python -m pytest -v tests/
 
 ## My Modification update
 
+- [26-12-04]
+  - **Version 1.10:** Bổ sung chế độ Portable (`--portable` / `.portable` / `portable_data/`), script đóng gói bản Portable chạy 3 OS (`NkView.bat`, `NkView.command`, `NkView.sh`), script build binary độc lập bằng PyInstaller, workflow GitHub Release cho 3 OS và bộ test portable.
 - [26-12-03]
   - **Version 1.01:** Nâng cấp `nuke_graph_view` thành trình xem & chỉnh sửa Node Graph `.nk` hoàn chỉnh chạy trên 3 OS (Windows, macOS, Linux) với parser không mất dữ liệu & serializer stack topo, chỉnh sửa/xoá node & nối dây tuỳ ý, hộp thoại `Tab` tạo node, bảng Properties & Raw NK, Undo/Redo, lưu file an toàn kèm backup `.bak`, CI 3 OS và bộ test tự động.
 

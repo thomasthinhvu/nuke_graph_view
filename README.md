@@ -62,6 +62,29 @@ nkview -o test_scenes/nested_group.nk
 
 ---
 
+### Portable Version (Windows / macOS / Linux)
+
+Run **NkView** from a USB drive or shared studio folder without touching OS user settings:
+
+1. **Universal All-OS Portable Bundle** (`NkView-Portable-AllOS.zip`):
+   ```shell
+   python scripts/build_portable.py --out dist
+   ```
+   Extract `NkView-Portable-AllOS.zip` and double-click the launcher for your OS:
+   - **Windows**: `NkView.bat`
+   - **macOS**: `NkView.command`
+   - **Linux**: `NkView.sh`
+   Settings are stored locally in `./portable_data/settings.json` (enabled automatically by `.portable` or `--portable`).
+
+2. **Standalone Native Binary (No Python Required)**:
+   ```shell
+   pip install pyinstaller
+   python scripts/build_binary.py --out dist --archive
+   ```
+   GitHub Actions ([`.github/workflows/release.yml`](.github/workflows/release.yml)) also builds standalone portable archives for **Windows**, **macOS**, and **Linux** on version tags (`v*`).
+
+---
+
 ## Keyboard Shortcuts
 
 | Action | Shortcut (Win / Linux) | Shortcut (macOS) |
@@ -99,6 +122,8 @@ python -m pytest -v tests/
 
 ## My Modification update
 
+- [26-12-04]
+  - **Version 1.10:** Added Portable Mode (`--portable` / `.portable` / `portable_data/`), universal all-OS portable bundle builder (`NkView.bat`, `NkView.command`, `NkView.sh`), standalone PyInstaller binary builder, 3-OS GitHub Release workflow, and portable tests.
 - [26-12-03]
   - **Version 1.01:** Upgraded `nuke_graph_view` into a full cross-platform (Windows, macOS, Linux) `.nk` node graph editor with lossless round-trip parser & topological stack serializer, arbitrary node/wire editing, `Tab` node creator, Properties & Raw NK inspector, Undo/Redo, atomic `.nk` saving with `.bak` backup, 3-OS CI, and automated test suite.
 

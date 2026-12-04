@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented in this file.
 
+## [1.10] - 2026-12-04
+
+### Added
+- **Portable Mode & All-OS Portable Distribution**:
+  - `--portable` CLI flag, `NKVIEW_PORTABLE=1`, and `.portable` / `portable_data/` auto-detection to keep `settings.json` inside the portable folder instead of OS user profiles.
+  - `scripts/build_portable.py` generating `NkView-Portable-AllOS.zip` with 1-click native launchers (`NkView.bat` for Windows, `NkView.command` for macOS, `NkView.sh` for Linux) that auto-provision a local venv if dependencies are missing.
+  - `scripts/build_binary.py` generating standalone PyInstaller portable binaries (`NkView.exe`, `NkView.app`, `NkView` Linux binary) with zero Python dependency, including automatic `.ico` generation on Windows.
+  - `.github/workflows/release.yml` to automatically build and publish portable archives for Windows, macOS, and Linux on tag releases.
+  - `tests/test_portable.py` verifying portable config storage and all-OS bundle generation.
+
 ## [1.01] - 2026-12-03
 
 ### Added

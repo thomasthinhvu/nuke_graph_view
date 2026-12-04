@@ -39,6 +39,11 @@ def _setupCli() -> argparse.Namespace:
         description="NkView - Cross-platform standalone Nuke (.nk) viewer and editor."
     )
     parser.add_argument("--open", "-o", help="File path to .nk or .gizmo file")
+    parser.add_argument(
+        "--portable",
+        action="store_true",
+        help="Store settings locally in ./portable_data instead of OS user profile",
+    )
     parser.add_argument("file", nargs="?", help="Optional positional .nk file to open")
     return parser.parse_args()
 
@@ -441,6 +446,8 @@ class NkViewMainWindow(QtWidgets.QMainWindow):
 def run() -> None:
     """Run NkView application."""
     args = _setupCli()
+    if args.portable:
+        utils.setPortableMode(True)
     enable_high_dpi()
     if platform.system() == "Windows":
         try:

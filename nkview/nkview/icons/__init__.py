@@ -16,10 +16,20 @@ from __future__ import annotations
 
 import functools
 from pathlib import Path
+import sys
 
 from nkview.qt import QtGui
 
-_ICONS_DIR = Path(__file__).resolve().parent
+
+def _resolveIconsDir() -> Path:
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        frozen_dir = Path(sys._MEIPASS) / "nkview" / "icons"
+        if frozen_dir.is_dir():
+            return frozen_dir
+    return Path(__file__).resolve().parent
+
+
+_ICONS_DIR = _resolveIconsDir()
 _NUKE_TYPES_DIR = _ICONS_DIR / "nuke_types"
 
 
