@@ -123,6 +123,7 @@ python -m pytest -v tests/
 ## My Modification update
 
 - [26-12-04]
+  - **Version 1.11:** Added `NkView.bat` 1-click launcher in the repository root for instant testing on Windows.
   - **Version 1.10:** Added Portable Mode (`--portable` / `.portable` / `portable_data/`), universal all-OS portable bundle builder (`NkView.bat`, `NkView.command`, `NkView.sh`), standalone PyInstaller binary builder, 3-OS GitHub Release workflow, and portable tests.
 - [26-12-03]
   - **Version 1.01:** Upgraded `nuke_graph_view` into a full cross-platform (Windows, macOS, Linux) `.nk` node graph editor with lossless round-trip parser & topological stack serializer, arbitrary node/wire editing, `Tab` node creator, Properties & Raw NK inspector, Undo/Redo, atomic `.nk` saving with `.bak` backup, 3-OS CI, and automated test suite.

@@ -123,6 +123,7 @@ python -m pytest -v tests/
 ## My Modification update
 
 - [26-12-04]
+  - **Version 1.11:** Thêm file `NkView.bat` ngay tại thư mục gốc để nhấp đúp mở test nhanh trên Windows.
   - **Version 1.10:** Bổ sung chế độ Portable (`--portable` / `.portable` / `portable_data/`), script đóng gói bản Portable chạy 3 OS (`NkView.bat`, `NkView.command`, `NkView.sh`), script build binary độc lập bằng PyInstaller, workflow GitHub Release cho 3 OS và bộ test portable.
 - [26-12-03]
   - **Version 1.01:** Nâng cấp `nuke_graph_view` thành trình xem & chỉnh sửa Node Graph `.nk` hoàn chỉnh chạy trên 3 OS (Windows, macOS, Linux) với parser không mất dữ liệu & serializer stack topo, chỉnh sửa/xoá node & nối dây tuỳ ý, hộp thoại `Tab` tạo node, bảng Properties & Raw NK, Undo/Redo, lưu file an toàn kèm backup `.bak`, CI 3 OS và bộ test tự động.

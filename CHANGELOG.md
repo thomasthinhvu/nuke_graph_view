@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented in this file.
 
+## [1.11] - 2026-12-04
+
+### Added
+- Root `NkView.bat` 1-click launcher in the repository root for instant testing on Windows.
+
 ## [1.10] - 2026-12-04
 
 ### Added
