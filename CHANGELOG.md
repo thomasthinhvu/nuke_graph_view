@@ -2,6 +2,25 @@
 
 All notable changes to this project are documented in this file.
 
+## [1.20] - 2026-12-05
+
+### Added
+- **Phase 1 — Script Doctor, Visual Diff & Nuke 2-Way Clipboard**:
+  - `ScriptDoctorPanel` + `nuke_parser.doctor.scanScript()`: detects OFX/3rd-party plugins, heavy GPU/AI/Deep nodes, oversized raw blocks, extreme coordinates, and duplicate sibling names; 1-click Disable High-Risk, Disable Viewers/Writes, Fix Coords, and Save `_SAFE.nk`.
+  - Visual `.nk` Diff (`Compare With .nk...`): highlights added (green) and modified (yellow) nodes directly on the graph and lists removed nodes.
+  - Nuke 2-Way Clipboard (`serializeSelection`): `Ctrl/Cmd+C` & `Ctrl/Cmd+V` interoperate directly with Foundry Nuke (`set cut_paste_input [stack 0]`).
+- **Phase 2 — Pro Nuke DAG UX**:
+  - Dragging a `BackdropNode` moves enclosed nodes together (hold `Alt` to move frame only); `Alt+B` wraps selected nodes in a BackdropNode.
+  - Auto-splice unconnected single-input nodes dropped onto a wire, `Shift+X` Swap Inputs A/B, `L` Auto-Layout, `G` Snap-to-Grid + background grid, `M` interactive Minimap, `Ctrl/Cmd+F` Quick Find bar, `ExpressionLine` dashed links, and short `Read`/`Write` filenames + LOD rendering.
+- **Phase 3 — Asset & Cross-OS Path Remapper**:
+  - `AssetManagerPanel`: inspects media paths (`Found` / `Found (Seq)` / `Missing`), batch Find & Replace paths (`Win <-> macOS <-> Linux`), and Version Up/Down (`+1` / `-1`) with Undo/Redo.
+- **Phase 4 — Multi-Tab Workspace & Headless CLI**:
+  - Multi-tab `NkViewMainWindow` with per-tab `QUndoStack` and dirty `*` indicators.
+  - Headless CLI flags (`--doctor`, `--check`, `--disable-class`, `--disable-viewers`, `--remap`, `--diff`, `--out`, `--json`).
+
+### Fixed
+- Eliminated PySide6 6.10+ `QSortFilterProxyModel.invalidateFilter()` deprecation warning in `OutlinerFilterModel`.
+
 ## [1.11] - 2026-12-04
 
 ### Added

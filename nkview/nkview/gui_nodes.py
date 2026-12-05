@@ -16,12 +16,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
-from typing import Dict, List, Optional, Tuple, Type, Union
+import os
+from typing import Dict, List, Optional, Set, Tuple, Type, Union
 
 import networkx as nx
 
 from nkview import constants
 from nkview.qt import QtCore, QtGui, QtWidgets, line_intersects
+from nuke_parser.doctor import findExpressionReferences
 from nuke_parser.parser import Node, ROOT_NODE_CLASSES, wouldCreateCycle
 from nuke_parser.stack import Stack
 
@@ -375,22 +377,24 @@ class ConnectionLine(QtWidgets.QGraphicsLineItem):
         painter.setPen(pen)
         painter.drawLine(self.line())
 
-        head_path = QtGui.QPainterPath()
-        head_path.addPolygon(self.arrow_head)
-        head_path.closeSubpath()
-        painter.fillPath(head_path, QtGui.QBrush(line_color))
+        lod = option.levelOfDetailFromTransform(painter.worldTransform())
+        if lod >= 0.3:
+            head_path = QtGui.QPainterPath()
+            head_path.addPolygon(self.arrow_head)
+            head_path.closeSubpath()
+            painter.fillPath(head_path, QtGui.QBrush(line_color))
 
-        if self.target.nk_node.Class() != "Dot":
-            fm = QtGui.QFontMetricsF(painter.font())
-            w = max(12.0, fm.horizontalAdvance(self.input_name) + 4.0)
-            input_text_rect = QtCore.QRectF(0.0, 0.0, w, fm.height())
-            input_text_rect.moveCenter(self.text_pos)
-            painter.setPen(QtCore.Qt.white)
-            painter.drawText(
-                input_text_rect,
-                QtCore.Qt.AlignVCenter | QtCore.Qt.AlignHCenter,
-                self.input_name,
-            )
+            if self.target.nk_node.Class() != "Dot":
+                fm = QtGui.QFontMetricsF(painter.font())
+                w = max(12.0, fm.horizontalAdvance(self.input_name) + 4.0)
+                input_text_rect = QtCore.QRectF(0.0, 0.0, w, fm.height())
+                input_text_rect.moveCenter(self.text_pos)
+                painter.setPen(QtCore.Qt.white)
+                painter.drawText(
+                    input_text_rect,
+                    QtCore.Qt.AlignVCenter | QtCore.Qt.AlignHCenter,
+                    self.input_name,
+                )
 
         painter.restore()
 
@@ -414,6 +418,31 @@ class CloneLine(QtWidgets.QGraphicsLineItem):
 
     def updateGeometry(self) -> None:
         self.setLine(QtCore.QLineF(self.clone_node.center(), self.source_node.center()))
+
+
+class ExpressionLine(QtWidgets.QGraphicsLineItem):
+    """Dashed cyan-green line representing a TCL expression reference between nodes."""
+
+    def __init__(self, source_node: DagNode, consumer_node: DagNode):
+        super().__init__()
+        self.source_node = source_node
+        self.consumer_node = consumer_node
+        self.setZValue(0.55)
+        pen = QtGui.QPen(QtGui.QColor(72, 199, 142, 200), 1.6, QtCore.Qt.DashDotLine)
+        self.setPen(pen)
+        self.setToolTip(
+            f"Expression: {consumer_node.nk_node.name()} references {source_node.nk_node.name()}"
+        )
+        source_node.registerLine(self)
+        consumer_node.registerLine(self)
+        self.updateGeometry()
+
+    def detach(self) -> None:
+        self.source_node.unregisterLine(self)
+        self.consumer_node.unregisterLine(self)
+
+    def updateGeometry(self) -> None:
+        self.setLine(QtCore.QLineF(self.source_node.center(), self.consumer_node.center()))
 
 
 class StickyNoteNode(QtWidgets.QGraphicsRectItem):
@@ -465,6 +494,8 @@ class StickyNoteNode(QtWidgets.QGraphicsRectItem):
 
     def mouseReleaseEvent(self, event: QtWidgets.QGraphicsSceneMouseEvent) -> None:
         super().mouseReleaseEvent(event)
+        self._enclosed_items = []
+        self._last_backdrop_pos = None
         scene = self.scene()
         if isinstance(scene, NkScene) and self._drag_start_pos is not None:
             scene.notifyItemsMoved(self._drag_start_pos)
@@ -501,6 +532,8 @@ class BackdropNode(QtWidgets.QGraphicsRectItem):
         self._drag_start_pos: Optional[QtCore.QPointF] = None
         self._resizing = False
         self._resize_start_rect: Optional[QtCore.QRectF] = None
+        self._enclosed_items: List[QtWidgets.QGraphicsItem] = []
+        self._last_backdrop_pos: Optional[QtCore.QPointF] = None
 
         self.setFlags(
             QtWidgets.QGraphicsItem.ItemIsSelectable
@@ -541,6 +574,12 @@ class BackdropNode(QtWidgets.QGraphicsRectItem):
             pos = self.pos()
             self.nk_node._knobs["xpos"] = int(round(pos.x()))
             self.nk_node._knobs["ypos"] = int(round(pos.y()))
+            if self._last_backdrop_pos is not None and self._enclosed_items:
+                delta = pos - self._last_backdrop_pos
+                for child_item in self._enclosed_items:
+                    if not child_item.isSelected():
+                        child_item.setPos(child_item.pos() + delta)
+            self._last_backdrop_pos = pos
         return super().itemChange(change, value)
 
     def mousePressEvent(self, event: QtWidgets.QGraphicsSceneMouseEvent) -> None:
@@ -553,6 +592,15 @@ class BackdropNode(QtWidgets.QGraphicsRectItem):
             event.accept()
             return
         self._drag_start_pos = self.pos()
+        self._last_backdrop_pos = self.pos()
+        self._enclosed_items = []
+        if not (event.modifiers() & QtCore.Qt.AltModifier) and self.scene():
+            my_rect = self.sceneBoundingRect()
+            for item in self.scene().items():
+                if item is self or not hasattr(item, "nk_node"):
+                    continue
+                if hasattr(item, "center") and my_rect.contains(item.center()):
+                    self._enclosed_items.append(item)
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event: QtWidgets.QGraphicsSceneMouseEvent) -> None:
@@ -585,6 +633,8 @@ class BackdropNode(QtWidgets.QGraphicsRectItem):
             return
 
         super().mouseReleaseEvent(event)
+        self._enclosed_items = []
+        self._last_backdrop_pos = None
         scene = self.scene()
         if isinstance(scene, NkScene) and self._drag_start_pos is not None:
             scene.notifyItemsMoved(self._drag_start_pos)
@@ -655,8 +705,9 @@ class DagNode(QtWidgets.QGraphicsItem):
         super().__init__()
         self.nk_node = nk_node
         self._shape_cls = shapeFromClass(nk_node)
-        self._connected_lines: List[Union[ConnectionLine, CloneLine]] = []
+        self._connected_lines: List[Union[ConnectionLine, CloneLine, ExpressionLine]] = []
         self._drag_start_pos: Optional[QtCore.QPointF] = None
+        self.diff_status: Optional[str] = None  # "added", "modified", or None
 
         self.input_ports: List[PortItem] = []
         self.output_port: Optional[PortItem] = None
@@ -765,6 +816,14 @@ class DagNode(QtWidgets.QGraphicsItem):
         return self.pos() + self._shape_cls.polygon.boundingRect().center()
 
     def itemChange(self, change: QtWidgets.QGraphicsItem.GraphicsItemChange, value):
+        if change == QtWidgets.QGraphicsItem.ItemPositionChange and self.scene():
+            scene = self.scene()
+            if isinstance(scene, NkScene) and scene.snap_to_grid:
+                gs = scene.grid_size
+                return QtCore.QPointF(
+                    round(value.x() / gs) * gs,
+                    round(value.y() / gs) * gs,
+                )
         if change == QtWidgets.QGraphicsItem.ItemPositionHasChanged and self.scene():
             pos = self.pos()
             self.nk_node._knobs["xpos"] = int(round(pos.x()))
@@ -781,7 +840,22 @@ class DagNode(QtWidgets.QGraphicsItem):
         super().mouseReleaseEvent(event)
         scene = self.scene()
         if isinstance(scene, NkScene) and self._drag_start_pos is not None:
+            moved = self.pos() != self._drag_start_pos
             scene.notifyItemsMoved(self._drag_start_pos)
+            if (
+                moved
+                and self.nk_node.inputCount() >= 1
+                and self.nk_node.input(0) is None
+                and not self.nk_node.outputs()
+            ):
+                for item in scene.items(self.center()):
+                    if (
+                        isinstance(item, ConnectionLine)
+                        and item.source is not self
+                        and item.target is not self
+                    ):
+                        scene.nodeDroppedOnWire.emit(self.nk_node, item)
+                        break
         self._drag_start_pos = None
 
     def paint(
@@ -809,6 +883,23 @@ class DagNode(QtWidgets.QGraphicsItem):
             painter.setBrush(constants.SELECTED_COLOR)
             painter.drawPolygon(self._shape_cls.selected)
             painter.restore()
+
+        if self.diff_status in ("added", "modified"):
+            painter.save()
+            diff_col = (
+                QtGui.QColor(74, 222, 128)
+                if self.diff_status == "added"
+                else QtGui.QColor(250, 204, 21)
+            )
+            painter.setPen(QtGui.QPen(diff_col, 2.5))
+            painter.setBrush(QtCore.Qt.NoBrush)
+            painter.drawPolygon(self._shape_cls.polygon)
+            painter.restore()
+
+        lod = option.levelOfDetailFromTransform(painter.worldTransform())
+        if lod < 0.28:
+            painter.restore()
+            return
 
         if self.nk_node.disable():
             painter.save()
@@ -862,6 +953,30 @@ class DagNode(QtWidgets.QGraphicsItem):
                 QtCore.Qt.AlignHCenter | vlayout,
                 self.nodeText(),
             )
+            sub_text = ""
+            if self.nk_node.Class() in ("Read", "Write", "DeepRead", "DeepWrite", "ReadGeo2"):
+                file_val = str(self.nk_node.knob("file") or "")
+                if file_val:
+                    sub_text = os.path.basename(file_val.replace("\\", "/"))
+            elif self.nk_node.knob("label"):
+                sub_text = str(self.nk_node.knob("label")).splitlines()[0][:24]
+
+            if sub_text and lod >= 0.55:
+                sub_font = QtGui.QFont()
+                sub_font.setPointSizeF(5.5)
+                painter.setFont(sub_font)
+                painter.setPen(QtGui.QColor(210, 210, 210))
+                sub_rect = QtCore.QRectF(
+                    text_rect.left() - 20,
+                    self._shape_cls.polygon.boundingRect().bottom() + 1,
+                    text_rect.width() + 40,
+                    12,
+                )
+                painter.drawText(
+                    sub_rect,
+                    QtCore.Qt.AlignHCenter | QtCore.Qt.AlignTop,
+                    sub_text,
+                )
         painter.restore()
 
 
@@ -904,14 +1019,17 @@ class NkScene(QtWidgets.QGraphicsScene):
 
     nodesMoved = QtCore.Signal(object)  # List[Tuple[Node, Tuple[int, int], Tuple[int, int]]]
     backdropResized = QtCore.Signal(object, object, object)  # node, old_size, new_size
+    nodeDroppedOnWire = QtCore.Signal(object, object)  # nk_node, ConnectionLine
 
     def __init__(self, root: Node, scene_map: Dict[str, DagNode], parent: GroupNode):
         super().__init__()
         self._group_node = parent
         self._scene_map = scene_map
         self._node_map: Dict[Node, GuiNode] = {}
-        self._lines: List[Union[ConnectionLine, CloneLine]] = []
+        self._lines: List[Union[ConnectionLine, CloneLine, ExpressionLine]] = []
         self._pre_drag_positions: Dict[Node, Tuple[int, int]] = {}
+        self.snap_to_grid: bool = False
+        self.grid_size: int = 20
 
         self._autoLayout(list(root.children()))
 
@@ -998,6 +1116,38 @@ class NkScene(QtWidgets.QGraphicsScene):
                     cline = CloneLine(gui_node, src_gui)
                     self.addItem(cline)
                     self._lines.append(cline)
+
+        # Expression reference lines.
+        name_to_gui = {
+            n.name(): g
+            for n, g in self._node_map.items()
+            if isinstance(g, DagNode) and n.name()
+        }
+        sibling_names = set(name_to_gui.keys())
+        for nk_node, gui_node in self._node_map.items():
+            if not isinstance(gui_node, DagNode):
+                continue
+            for ref_name in findExpressionReferences(nk_node, sibling_names):
+                src_gui = name_to_gui.get(ref_name)
+                if src_gui is not None and src_gui is not gui_node:
+                    eline = ExpressionLine(src_gui, gui_node)
+                    self.addItem(eline)
+                    self._lines.append(eline)
+
+    def setDiffMap(self, added: Set[str], modified: Set[str]) -> None:
+        """Apply visual diff highlight states to nodes in this scene."""
+        for nk_node, gui_node in self._node_map.items():
+            if isinstance(gui_node, DagNode):
+                p = nk_node.path()
+                if p in added:
+                    gui_node.diff_status = "added"
+                elif p in modified:
+                    gui_node.diff_status = "modified"
+                else:
+                    gui_node.diff_status = None
+                gui_node.update()
+            if isinstance(gui_node, GroupNode):
+                gui_node.getScene().setDiffMap(added, modified)
 
     def captureDragStartPositions(self) -> None:
         self._pre_drag_positions = {

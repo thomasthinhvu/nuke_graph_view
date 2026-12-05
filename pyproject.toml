@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nuke-graph-view"
-version = "1.10"
+version = "1.20"
 description = "Cross-platform standalone Nuke (.nk) node graph viewer and editor for Windows, macOS, and Linux."
 readme = "README.md"
 license = { text = "Apache-2.0" }

@@ -462,3 +462,89 @@ class PasteNodesCommand(QtGui.QUndoCommand):
 def formatRawBodyText(node: Node) -> str:
     """Return the serialized body lines inside `{ ... }` for Raw NK inspection."""
     return "\n".join(_serializeNodeBody(node, " "))
+
+
+class SwapInputsCommand(QtGui.QUndoCommand):
+    """Swap input 0 and input 1 (e.g., Merge2 A/B swap) on selected nodes."""
+
+    def __init__(self, graph_widget, nodes: List[Node]):
+        super().__init__("Swap Inputs (Shift+X)")
+        self._graph = graph_widget
+        self._nodes = [n for n in nodes if n.inputCount() >= 2]
+
+    def _swap(self) -> None:
+        for node in self._nodes:
+            in0 = node.input(0)
+            in1 = node.input(1)
+            node.setInput(0, in1, allow_grow=False)
+            node.setInput(1, in0, allow_grow=False)
+        if self._nodes:
+            self._graph.onWiringChanged(self._nodes[0].parent())
+
+    def redo(self) -> None:
+        self._swap()
+
+    def undo(self) -> None:
+        self._swap()
+
+
+class SpliceNodeOnWireCommand(QtGui.QUndoCommand):
+    """Splice an unconnected single-input node onto an existing wire."""
+
+    def __init__(
+        self,
+        graph_widget,
+        node: Node,
+        source_node: Node,
+        target_node: Node,
+        input_index: int,
+    ):
+        super().__init__(f"Splice {node.name()} onto wire")
+        self._graph = graph_widget
+        self._node = node
+        self._source = source_node
+        self._target = target_node
+        self._index = input_index
+
+    def redo(self) -> None:
+        self._node.setInput(0, self._source)
+        self._target.setInput(self._index, self._node)
+        self._graph.onWiringChanged(self._target.parent())
+
+    def undo(self) -> None:
+        self._target.setInput(self._index, self._source)
+        self._node.disconnectInput(0)
+        self._graph.onWiringChanged(self._target.parent())
+
+
+class BatchEditKnobCommand(QtGui.QUndoCommand):
+    """Batch-edit knob values across multiple nodes (e.g., Path Remap / Version Up)."""
+
+    def __init__(
+        self,
+        graph_widget,
+        edits: List[Tuple[Node, str, Any]],
+        description: str = "Batch Edit Knobs",
+    ):
+        super().__init__(description)
+        self._graph = graph_widget
+        self._edits = [
+            (n, k, n.hasKnob(k), copy.deepcopy(n.knob(k)), copy.deepcopy(new_v))
+            for n, k, new_v in edits
+        ]
+
+    def redo(self) -> None:
+        for node, key, _, _, new_val in self._edits:
+            node.setKnob(key, copy.deepcopy(new_val))
+            self._graph.refreshNodeVisual(node)
+        self._graph.notifyGraphModified(rebuild_outliner=False)
+
+    def undo(self) -> None:
+        for node, key, had_key, old_val, _ in self._edits:
+            if had_key:
+                node.setKnob(key, copy.deepcopy(old_val))
+            else:
+                node.removeKnob(key)
+            self._graph.refreshNodeVisual(node)
+        self._graph.notifyGraphModified(rebuild_outliner=False)
+

@@ -25,27 +25,27 @@ PYQT5 = False
 try:
     from PySide6 import QtCore, QtGui, QtWidgets
     from PySide6.QtCore import Signal
-    from PySide6.QtGui import QAction, QUndoCommand, QUndoStack
+    from PySide6.QtGui import QAction, QUndoCommand, QUndoGroup, QUndoStack
 
     PYSIDE6 = True
 except ImportError:
     try:
         from PySide2 import QtCore, QtGui, QtWidgets
         from PySide2.QtCore import Signal
-        from PySide2.QtWidgets import QAction, QUndoCommand, QUndoStack
+        from PySide2.QtWidgets import QAction, QUndoCommand, QUndoGroup, QUndoStack
 
         PYSIDE2 = True
     except ImportError:
         try:
             from PyQt6 import QtCore, QtGui, QtWidgets
             from PyQt6.QtCore import pyqtSignal as Signal
-            from PyQt6.QtGui import QAction, QUndoCommand, QUndoStack
+            from PyQt6.QtGui import QAction, QUndoCommand, QUndoGroup, QUndoStack
 
             PYQT6 = True
         except ImportError:
             from PyQt5 import QtCore, QtGui, QtWidgets
             from PyQt5.QtCore import pyqtSignal as Signal
-            from PyQt5.QtWidgets import QAction, QUndoCommand, QUndoStack
+            from PyQt5.QtWidgets import QAction, QUndoCommand, QUndoGroup, QUndoStack
 
             PYQT5 = True
 
@@ -55,6 +55,8 @@ if not hasattr(QtWidgets, "QAction"):
     QtWidgets.QAction = QAction
 if not hasattr(QtGui, "QUndoCommand"):
     QtGui.QUndoCommand = QUndoCommand
+if not hasattr(QtGui, "QUndoGroup"):
+    QtGui.QUndoGroup = QUndoGroup
 if not hasattr(QtGui, "QUndoStack"):
     QtGui.QUndoStack = QUndoStack
 if not hasattr(QtCore, "Signal"):

@@ -25,7 +25,12 @@ Designed especially for VFX artists and TDs when a `.nk` script crashes Nuke on 
   - **Copy / Paste / Duplicate**: `Ctrl/Cmd+C`, `Ctrl/Cmd+V`, `Ctrl/Cmd+D` preserving internal wiring.
 - **Properties & Raw NK Inspector**: Edit node names, `disable`, `tile_color`, positions, `label`, input slot assignments, arbitrary knobs, or raw `.nk` text.
 - **Full Undo / Redo & Safe Saving**: `QUndoStack` (`Ctrl/Cmd+Z`, `Ctrl/Cmd+Shift+Z`), dirty-state warnings, atomic file writes, and optional `.nk.bak` backup.
-- **3-OS Cross-Platform Support**: Runs natively on **Windows**, **macOS** (trackpad zoom + `Space`/`Alt+Left-Drag` pan + `Cmd` shortcuts), and **Linux**.
+- **Script Doctor & Visual `.nk` Diff**: Automatically detects crash suspects (OFX/plugins, heavy GPU/AI/Deep nodes, huge blocks, extreme coordinates), disables them in 1 click, saves `_SAFE.nk`, and visually diffs two `.nk` versions directly on the graph.
+- **Nuke 2-Way Clipboard**: `Ctrl/Cmd+C` and `Ctrl/Cmd+V` interoperate directly with Foundry Nuke (`set cut_paste_input [stack 0]`).
+- **Pro Nuke DAG UX**: Multi-tab workspace, `BackdropNode` dragging enclosed nodes (`Alt` for frame-only, `Alt+B` wrap selection), auto-splice drop on wire, `Shift+X` swap inputs, `L` auto-layout, `G` snap-to-grid, `M` interactive minimap, `Ctrl/Cmd+F` quick find, and dashed expression links.
+- **Asset & Cross-OS Path Remapper**: Inspects `Found` / `Missing` media sequences and batch-remaps paths across Windows, macOS, and Linux plus Version Up/Down.
+- **Headless CLI**: Run `--doctor`, `--check`, `--disable-class`, `--disable-viewers`, `--remap`, and `--diff` from terminal/render-farm without UI.
+- **3-OS Cross-Platform & Portable**: Runs natively on **Windows**, **macOS**, and **Linux** (plus `--portable` / `NkView-Portable-AllOS.zip`).
 
 ---
 
@@ -122,6 +127,8 @@ python -m pytest -v tests/
 
 ## My Modification update
 
+- [26-12-05]
+  - **Version 1.20:** Implemented all 4 upgrade phases: Script Doctor & Visual Diff, Nuke 2-Way Clipboard, Pro DAG UX (Backdrop enclosure drag, `Alt+B`, Auto-splice, `Shift+X`, `L` layout, Grid/Snap, Minimap, `Ctrl+F` Quick Find, Expression links, LOD), Asset & Cross-OS Path Remapper, Multi-Tab Workspace, and Headless CLI.
 - [26-12-04]
   - **Version 1.11:** Added `NkView.bat` 1-click launcher in the repository root for instant testing on Windows.
   - **Version 1.10:** Added Portable Mode (`--portable` / `.portable` / `portable_data/`), universal all-OS portable bundle builder (`NkView.bat`, `NkView.command`, `NkView.sh`), standalone PyInstaller binary builder, 3-OS GitHub Release workflow, and portable tests.

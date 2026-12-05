@@ -86,8 +86,13 @@ class OutlinerFilterModel(QtCore.QSortFilterProxyModel):
         self.setSourceModel(source_model)
 
     def setFilter(self, pattern: Union[re.Pattern, None]) -> None:
-        self.filter = pattern
-        self.invalidateFilter()
+        if hasattr(self, "beginFilterChange") and hasattr(self, "endFilterChange"):
+            self.beginFilterChange()
+            self.filter = pattern
+            self.endFilterChange()
+        else:
+            self.filter = pattern
+            self.invalidateFilter()
 
     def filterAcceptsRow(
         self, source_row: int, source_parent: QtCore.QModelIndex

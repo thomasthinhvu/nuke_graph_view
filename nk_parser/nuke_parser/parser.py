@@ -628,8 +628,12 @@ def parseNkString(
 
         if not seen_root and not class_:
             open_match = _NODE_OPEN_RE.search(line)
-            if open_match and open_match.group("type") in ROOT_NODE_CLASSES:
+            if open_match:
                 seen_root = True
+                if open_match.group("type") not in ROOT_NODE_CLASSES and parents_stack.empty():
+                    synth_root = Node("Root", {})
+                    synth_root.preamble_lines = preamble_lines
+                    parents_stack.push(synth_root)
             elif not (
                 _PUSH_ZERO_RE.match(line)
                 or _BRANCH_STACK_RE.search(line)

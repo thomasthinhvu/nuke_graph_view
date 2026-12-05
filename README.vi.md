@@ -25,7 +25,12 @@ Trình **xem và chỉnh sửa Node Graph Nuke (`.nk` / `.gizmo`) độc lập, 
   - **Copy / Paste / Duplicate**: `Ctrl/Cmd+C`, `Ctrl/Cmd+V`, `Ctrl/Cmd+D` giữ nguyên dây nối nội bộ.
 - **Bảng Properties & Raw NK**: Chỉnh sửa tên node, `disable`, `tile_color`, toạ độ, `label`, danh sách Input, toàn bộ Knobs hoặc chỉnh trực tiếp mã `.nk` thô.
 - **Undo / Redo đầy đủ & Lưu file an toàn**: Hỗ trợ `QUndoStack` (`Ctrl/Cmd+Z`, `Ctrl/Cmd+Shift+Z`), cảnh báo chưa lưu, ghi file nguyên tử (atomic write) và tự động sao lưu `.nk.bak`.
-- **Hoạt động mượt trên 3 hệ điều hành**: Tương thích **Windows**, **macOS** (hỗ trợ trackpad zoom, `Space`/`Option+Drag` pan, phím tắt `Cmd`) và **Linux**.
+- **Script Doctor & Visual `.nk` Diff**: Tự động quét các node nghi gây crash (OFX/plugin, node GPU/AI/Deep nặng, block quá lớn, toạ độ lỗi), tắt hàng loạt bằng 1 click, lưu bản `_SAFE.nk`, và so sánh trực quan 2 phiên bản `.nk` ngay trên đồ thị.
+- **Clipboard 2 chiều với Foundry Nuke**: `Ctrl/Cmd+C` và `Ctrl/Cmd+V` copy-paste qua lại trực tiếp với Nuke (`set cut_paste_input [stack 0]`).
+- **Trải nghiệm DAG chuẩn Nuke Pro**: Mở nhiều tab song song, kéo `BackdropNode` kéo theo node bên trong (`Alt` để chỉ kéo khung, `Alt+B` bọc vùng chọn), thả node lên dây tự nối chen, `Shift+X` đảo đầu A/B, `L` auto-layout, `G` snap-to-grid, `M` minimap, `Ctrl/Cmd+F` tìm nhanh, hiển thị dây expression và tối ưu LOD cho script lớn.
+- **Asset & Path Remapper đa OS**: Kiểm tra file media `Found` / `Missing` (hỗ trợ sequence) và đổi đường dẫn hàng loạt Win ↔ macOS ↔ Linux kèm Version Up/Down.
+- **Headless CLI**: Hỗ trợ `--doctor`, `--check`, `--disable-class`, `--disable-viewers`, `--remap`, `--diff` chạy trên terminal/farm không cần giao diện.
+- **Hoạt động mượt trên 3 hệ điều hành**: Tương thích **Windows**, **macOS** (hỗ trợ trackpad zoom, `Space`/`Option+Drag` pan, phím tắt `Cmd`) và **Linux** (kèm chế độ `--portable`).
 
 ---
 
@@ -122,6 +127,8 @@ python -m pytest -v tests/
 
 ## My Modification update
 
+- [26-12-05]
+  - **Version 1.20:** Hoàn thiện toàn bộ 4 Phase nâng cấp: Script Doctor & Visual Diff, Clipboard 2 chiều với Nuke, trải nghiệm DAG Pro (kéo Backdrop kèm node, `Alt+B`, Auto-splice lên dây, `Shift+X`, `L` layout, Grid/Snap, Minimap, `Ctrl+F` Quick Find, Expression links, LOD), Asset & Cross-OS Path Remapper, Multi-Tab Workspace và Headless CLI.
 - [26-12-04]
   - **Version 1.11:** Thêm file `NkView.bat` ngay tại thư mục gốc để nhấp đúp mở test nhanh trên Windows.
   - **Version 1.10:** Bổ sung chế độ Portable (`--portable` / `.portable` / `portable_data/`), script đóng gói bản Portable chạy 3 OS (`NkView.bat`, `NkView.command`, `NkView.sh`), script build binary độc lập bằng PyInstaller, workflow GitHub Release cho 3 OS và bộ test portable.

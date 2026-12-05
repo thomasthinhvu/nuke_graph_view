@@ -13,6 +13,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from nuke_parser.doctor import (
+    ScriptDiffResult,
+    SuspectFinding,
+    diffScripts,
+    estimateNodeBytes,
+    findExpressionReferences,
+    scanScript,
+)
 from nuke_parser.parser import (
     Node,
     ROOT_NODE_CLASSES,
@@ -22,18 +30,25 @@ from nuke_parser.parser import (
     uniqueNodeName,
     wouldCreateCycle,
 )
-from nuke_parser.serializer import saveNk, serializeNk
+from nuke_parser.serializer import saveNk, serializeNk, serializeSelection
 
-__version__ = "1.10"
+__version__ = "1.20"
 
 __all__ = [
     "Node",
     "ROOT_NODE_CLASSES",
+    "ScriptDiffResult",
+    "SuspectFinding",
     "createNode",
+    "diffScripts",
+    "estimateNodeBytes",
+    "findExpressionReferences",
     "parseNk",
     "parseNkString",
     "saveNk",
+    "scanScript",
     "serializeNk",
+    "serializeSelection",
     "uniqueNodeName",
     "wouldCreateCycle",
 ]

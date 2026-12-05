@@ -279,6 +279,75 @@ def serializeNk(root: Node) -> str:
     return "\n".join(lines) + "\n"
 
 
+def serializeSelection(nodes: List[Node]) -> str:
+    """Serialize a list of nodes into Nuke clipboard format (`set cut_paste_input [stack 0]`)."""
+    if not nodes:
+        return ""
+    temp_root = Node("Root", {"inputs": 0})
+    ordered = _topologicalSortChildren(list(nodes))
+    node_set = set(ordered)
+
+    # Temporarily emit using a synthetic container without mutating original parents.
+    lines = ["set cut_paste_input [stack 0]", "version 14.0 v6"]
+    var_names: Dict[Node, str] = {}
+    var_counter = 0
+
+    def ensureVar(target: Node) -> str:
+        nonlocal var_counter
+        if target not in var_names:
+            var_names[target] = f"N{var_counter}"
+            var_counter += 1
+        return var_names[target]
+
+    ref_counts: Dict[Node, int] = {n: 0 for n in ordered}
+    for n in ordered:
+        for inp in n.inputSlots():
+            if inp is not None and inp in node_set:
+                ref_counts[inp] += 1
+
+    stack: List[Optional[Node]] = []
+    for idx, node in enumerate(ordered):
+        slots = list(node.inputSlots())
+        k = len(slots)
+        start_slot = k - 1
+        if k > 0 and stack and stack[-1] is slots[k - 1] and slots[k - 1] in node_set:
+            stack.pop()
+            start_slot = k - 2
+
+        for slot_idx in range(start_slot, -1, -1):
+            inp = slots[slot_idx]
+            if inp is not None and inp in node_set:
+                lines.append(f"push ${ensureVar(inp)}")
+            elif slot_idx == 0 and idx == 0:
+                lines.append("push $cut_paste_input")
+            else:
+                lines.append("push 0")
+
+        lines.append(f"{node.Class()} {{")
+        lines.extend(_serializeNodeBody(node, " "))
+        lines.append("}")
+        stack.append(node)
+
+        next_node = ordered[idx + 1] if idx + 1 < len(ordered) else None
+        next_slots = list(next_node.inputSlots()) if next_node else []
+        directly_consumed = (
+            bool(next_slots) and next_slots[-1] is node and ref_counts[node] == 1
+        )
+        if node in var_names or ref_counts[node] > 1 or (
+            ref_counts[node] == 1 and not directly_consumed
+        ):
+            lines.append(f"set {ensureVar(node)} [stack 0]")
+
+        if (
+            node.Class() in _GROUP_CLASSES or node.children()
+        ) and node.Class() not in ROOT_NODE_CLASSES:
+            lines.extend(_serializeContainer(node, indent_level=1))
+            lines.append("end_group")
+
+    del temp_root
+    return "\n".join(lines) + "\n"
+
+
 def saveNk(root: Node, file_path: str, create_backup: bool = False) -> None:
     """Atomically write the serialized .nk script to `file_path` using LF line endings."""
     abs_path = os.path.abspath(file_path)
